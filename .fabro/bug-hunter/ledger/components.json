@@ -80,17 +80,6 @@
      "commit": "e84753f1e23a3ec58640fd49a0426f215683a944"
     },
     {
-     "function": "FormRenderer",
-     "line": 44,
-     "promise": "A half-filled preview form should survive normal navigation; app/page.tsx:90-106 conditionally renders FormRenderer per tab, so switching tabs unmounts it.",
-     "input": "With a non-empty form loaded, type an answer (e.g. \"Alice\") into a Preview-tab field, click the 'Schema' (or 'Definition') tab, then click 'Preview' again.",
-     "actual": "values, errors and the submitted-data panel live only in FormRenderer's local useState and are silently discarded on unmount — the form comes back completely empty.",
-     "verdict": "held back",
-     "reason": "held back as intended: Someone hand-editing the form JSON in the Definition tab, or filling in the preview form, clicks another tab to peek and returns to a freshly mounted panel: the panels are conditionally rendered (app/page.tsx:90,107), the draft and typed values live only in component-local useState (JsonEditor.tsx:15-16, FormRenderer.tsx:44-46), and JsonEditor commits only fully valid edits (early return at lines 36-51), so what reappears is the last saved form rather than their typing — t",
-     "tries": 0,
-     "commit": "e84753f1e23a3ec58640fd49a0426f215683a944"
-    },
-    {
      "function": "Control (file case)",
      "line": 461,
      "promise": "The attached-files list renders one distinct <li> per chosen file, keyed so React keeps each entry's identity stable across updates.",

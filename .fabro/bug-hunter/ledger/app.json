@@ -42,17 +42,6 @@
    "commit": "e84753f1e23a3ec58640fd49a0426f215683a944",
    "claims": [
     {
-     "function": "Page (tab rendering)",
-     "line": 107,
-     "promise": "Users can move between tabs and come back later; the Definition tab is presented as the place to compose the form as JSON, and the app advertises that your work persists.",
-     "input": "On the Definition tab, type an incomplete/invalid JSON draft into the editor (e.g. an unterminated object such as { \"title\": \"Café feedback\", \"description\": \"How was v), click the Preview tab, then click Definition again.",
-     "actual": "{tab === 'Definition' && <JsonEditor/>} unmounts the editor on every tab switch, destroying its text/problem state; returning remounts it reset to the canonical form, so the entire draft is silently lost.",
-     "verdict": "held back",
-     "reason": "held back as intended: Someone hand-editing the form JSON in the Definition tab, or filling in the preview form, clicks another tab to peek and returns to a freshly mounted panel: the panels are conditionally rendered (app/page.tsx:90,107), the draft and typed values live only in component-local useState (JsonEditor.tsx:15-16, FormRenderer.tsx:44-46), and JsonEditor commits only fully valid edits (early return at lines 36-51), so what reappears is the last saved form rather than their typing — t",
-     "tries": 0,
-     "commit": "e84753f1e23a3ec58640fd49a0426f215683a944"
-    },
-    {
      "function": "Page (load useEffect)",
      "line": 23,
      "promise": "The loader restores any saved form that passes formSchema ('The form lives in the browser and survives a reload'), while element-id uniqueness is treated as a hard invariant everywhere else: JsonEditor.edit explicitly rejects 'Duplicate id' and the chat path (form-ops uniqueId/taken-sets) guarantees unique ids.",
