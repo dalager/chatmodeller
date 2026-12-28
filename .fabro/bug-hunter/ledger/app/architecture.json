@@ -3,8 +3,8 @@
  "files": {
   "app/architecture/page.tsx": {
    "hash": "7a82316dc9bdea33ef070a516a5e8272b228148d",
-   "reviews": 1,
-   "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08",
+   "reviews": 2,
+   "commit": "e84753f1e23a3ec58640fd49a0426f215683a944",
    "claims": [
     {
      "function": "ArchitecturePage (BUILD diagram note)",
@@ -16,6 +16,17 @@
      "reason": "held back as minor (common trigger, negligible harm): Someone clicks 'How it works' on the home page (app/page.tsx:66) and reads the static /architecture explainer, where the BUILD diagram's note quotes the model-facing tool result as \"Order is now ...\" while lib/form-tools.ts:32 actually emits \"Element order is now: ...\" — the same page quotes it correctly later at lines 321-322, so the two quotes contradict each other, but the surrounding explanation still conveys that the model receives a com",
      "tries": 0,
      "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    },
+    {
+     "function": "RETRY diagram constant (error-message quote fed to the model)",
+     "line": 123,
+     "promise": "The RETRY sequence diagram quotes the exact error string returned to the model — \"ERROR: Invalid radio element ... Nothing was changed, fix the input and try again.\" — presenting it as a verbatim copy of the model-facing tool result, the same way the page quotes protocol strings elsewhere.",
+     "input": "Any reader who uses this page to understand or debug the model-facing error protocol compares the quoted template with what lib/form-tools.ts describe() actually emits on failure.",
+     "actual": "describe() emits \"ERROR: <err>. Nothing was changed; fix the input and try again.\" — a semicolon joins the two sentences, but the diagram shows a comma (\"changed, fix\"). The \"...\" ellipsis legitimately abbreviates the error detail, so only the sentence punctuation is misquoted.",
+     "verdict": "held back",
+     "reason": "held back as minor (plausible trigger, negligible harm): An operator debugging the model-facing error protocol opens /architecture (linked as \"How it works\" from the builder header) and takes the RETRY diagram's quoted string as the real contract, but their exact-match search fails: the label ends \"Nothing was changed, fix the input and try again.\" (comma) while lib/form-tools.ts:35 emits the same fixed tail with a semicolon, so they must dig into the source to find the actual string. The static",
+     "tries": 0,
+     "commit": "e84753f1e23a3ec58640fd49a0426f215683a944"
     }
    ]
   }
