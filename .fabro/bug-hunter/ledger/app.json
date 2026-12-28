@@ -3,8 +3,8 @@
  "files": {
   "app/globals.css": {
    "hash": "9383cb9d7775a66b37ecf9743c427727c8f59338",
-   "reviews": 1,
-   "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08",
+   "reviews": 2,
+   "commit": "e84753f1e23a3ec58640fd49a0426f215683a944",
    "claims": [
     {
      "function": ".just-changed (keyframes 'changed')",
@@ -16,52 +16,41 @@
      "reason": "held back as minor (plausible trigger, negligible harm): A user asks the assistant for two successive tweaks to the same field (e.g. raise a rating's max, then adjust its label); the model may issue two update_element calls in one turn, and Chat.tsx:65 applies each streamed result immediately while FormRenderer re-applies a byte-identical className to the same keyed node, so the 1.8s `changed` animation from the first tweak keeps running and the second tweak never restarts the flash promised by ",
      "tries": 0,
      "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    },
+    {
+     "function": "@keyframes changed / .just-changed",
+     "line": 29,
+     "promise": "Comment line 28: 'Elements the assistant just added or changed light up briefly.' FormRenderer puts just-changed on the same node as bg-accent-soft/50 whenever a selected element changes — and select-then-describe-the-change is the app's core flow ('Click an element in the preview to point at it').",
+     "input": "User clicks an element to select it, then asks the assistant to change it; the shell renders with classes 'bg-accent-soft/50 ... just-changed'.",
+     "actual": "CSS animations override the normal background-color declaration: the selected element fades from solid #e3efed toward transparent (it visibly washes out instead of lighting up) and then snaps back to the selection color when the 1.8s animation ends with no fill-mode; the promised highlight neither stands out nor lands cleanly for selected elements.",
+     "verdict": "confirmed by reading",
+     "reason": "Every premise of the claim checks out in the code: both classes land on the same node whenever a selected element changes (the app's core flow, wired through page.tsx -> Chat.tsx selectedId -> updateElement keeping the id -> useChangedIds), and the keyframes drive background-color to transparent with no fill-mode. The resulting override is guaranteed by the CSS cascade rules (animation-generated declarations beat normal author declarations), so the described wash-out-below-selection-tint plus di",
+     "tries": 0,
+     "commit": "e84753f1e23a3ec58640fd49a0426f215683a944"
     }
    ]
   },
   "app/layout.tsx": {
    "hash": "16c7dd9674a6dc73993c8f2f5b7e9b183c916a64",
-   "reviews": 1,
-   "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08",
+   "reviews": 2,
+   "commit": "e84753f1e23a3ec58640fd49a0426f215683a944",
    "claims": []
   },
   "app/page.tsx": {
    "hash": "dea9835e6c08c32e3cdff6d2b8a75d6421d5cbb0",
-   "reviews": 1,
-   "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08",
+   "reviews": 2,
+   "commit": "e84753f1e23a3ec58640fd49a0426f215683a944",
    "claims": [
     {
-     "function": "Page (tab rendering)",
-     "line": 107,
-     "promise": "Users can move between tabs and come back later; the Definition tab is presented as the place to compose the form as JSON, and the app advertises that your work persists.",
-     "input": "On the Definition tab, type an incomplete/invalid JSON draft into the editor (e.g. an unterminated object such as { \"title\": \"Café feedback\", \"description\": \"How was v), click the Preview tab, then click Definition again.",
-     "actual": "{tab === 'Definition' && <JsonEditor/>} unmounts the editor on every tab switch, destroying its text/problem state; returning remounts it reset to the canonical form, so the entire draft is silently lost.",
-     "verdict": "waiting",
-     "reason": "proven, but not created: file_issues is off",
-     "tries": 1,
-     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
-    },
-    {
-     "function": "persist useEffect",
-     "line": 34,
-     "promise": "The persistence comment ('the form lives in the browser and survives a reload') implies one coherent saved state across all windows of the app.",
-     "input": "App open in two tabs. Tab B builds/saves a form (e.g. adds name_field via the chat tool or Definition tab) so localStorage holds the new blob. Tab A, still holding the in-memory copy loaded at its own mount, then performs any form-affecting action (e.g. adds email_field in its Definition editor).",
-     "actual": "Tab A's persist effect writes its entire stale blob over tab B's newer save. No 'storage' event listener exists anywhere in the repo (grep confirmed), so the data loss is silent.",
-     "verdict": "waiting",
-     "reason": "proven, but not created: file_issues is off",
-     "tries": 1,
-     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
-    },
-    {
-     "function": "Page (isEmpty)",
-     "line": 43,
-     "promise": "isEmpty names and drives the 'No form yet' preview and the disabled state of 'Clear form' — i.e. it should be true only when there is genuinely nothing to show or clear.",
-     "input": "FormDefinition {\"elements\":[],\"submitLabel\":\"Send\"} — persisted under localStorage key 'chatmodeller.form' (reachable via a JsonEditor edit in the Definition tab, or chat set_form_settings({submitLabel}) on an empty form), then the real Page component is rendered.",
-     "actual": "isEmpty ignores submitLabel: Preview claims 'No form yet' and 'Clear form' stays disabled even though the Definition tab and localStorage hold a non-empty form the user cannot clear from the header.",
-     "verdict": "waiting",
-     "reason": "proven, but not created: file_issues is off",
-     "tries": 1,
-     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+     "function": "Page (load useEffect)",
+     "line": 23,
+     "promise": "The loader restores any saved form that passes formSchema ('The form lives in the browser and survives a reload'), while element-id uniqueness is treated as a hard invariant everywhere else: JsonEditor.edit explicitly rejects 'Duplicate id' and the chat path (form-ops uniqueId/taken-sets) guarantees unique ids.",
+     "input": "localStorage['chatmodeller.form'] contains {\"title\":\"Dup stored\",\"elements\":[{\"id\":\"name\",\"type\":\"text\",\"label\":\"First name field\"},{\"id\":\"name\",\"type\":\"text\",\"label\":\"Second name field\"}]}. Duplicate ids pass formSchema.safeParse because uniqueness is not encoded in the schema, so the saved form is accepted and loaded.",
+     "actual": "The duplicate-id form loads successfully and breaks the preview: FormRenderer logs a React duplicate-key console error, renders two shells sharing the DOM id 'el-name', clicking one shell marks BOTH selected (aria-pressed=true twice, both highlighted), and because form values are keyed by el.id the two text inputs mirror each other — typing 'AAA' into the first field immediately fills the second — so submitted data collapses to one entry per id.",
+     "verdict": "held back",
+     "reason": "held back as minor (contrived trigger, visible harm): A user whose saved browser storage gets overwritten or corrupted externally will, on reload, load a form whose elements share ids — the loader at app/page.tsx:23 validates shape only while every in-app editing path (JsonEditor duplicate-id rejection, form-ops taken sets) guarantees uniqueness — and the preview then behaves as if those fields were one: typing in one mirrors into the other, clicking selects both, and the 'this is what would be ",
+     "tries": 0,
+     "commit": "e84753f1e23a3ec58640fd49a0426f215683a944"
     }
    ]
   }

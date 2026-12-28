@@ -3,20 +3,9 @@
  "files": {
   "lib/form-ops.ts": {
    "hash": "9fd91708de319fa15709944ff7b1f5d15579c001",
-   "reviews": 1,
-   "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08",
+   "reviews": 2,
+   "commit": "e84753f1e23a3ec58640fd49a0426f215683a944",
    "claims": [
-    {
-     "function": "normalise (options handling, called by updateElement)",
-     "line": 117,
-     "promise": "Comment at line 209: 'when options were not touched, keep their existing values untouched' — an update that changes only the label must not alter stored option values.",
-     "input": "A select element 'pick' whose options are [{value:'red',label:'Red'},{value:'red',label:'Crimson'}] — a shape formSchema accepts (no cross-option uniqueness), reachable via JsonEditor (checks only duplicate element ids), the localStorage loader, and POST /api/chat — updated via updateElement(form,'pick',{label:'Choose a colour'})",
-     "actual": "normalise re-runs its dedup (uniqueId) over the untouched stored options and silently rewrites the second value 'red' to 'red_2', changing what submitted data carries for that choice; the op returns ok:true with summary 'Updated pick (select)'.",
-     "verdict": "waiting",
-     "reason": "proven, but not created: file_issues is off",
-     "tries": 1,
-     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
-    },
     {
      "function": "removeElements",
      "line": 232,
@@ -27,13 +16,46 @@
      "reason": "held back as minor (plausible trigger, negligible harm): A user chatting with the form-builder asks to remove a field and the model's tool call repeats the same id twice (the tool schema z.array(z.string()).min(1) accepts duplicates); removeElements echoes the raw ids array, telling the model \"Removed name, name\" when only one such field ever existed. The form edit itself is correct and the model simultaneously sees the accurate element list, so the only effect is a misleading count that the mod",
      "tries": 0,
      "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    },
+    {
+     "function": "updateElement",
+     "line": 214,
+     "promise": "The update_element tool says 'Change properties of one existing element. Only send the properties that change', and flatElementSchema.id is described as 'Unique element id, also used as the field name in submitted data' — renaming to the requested id should yield that id (or an explicit error), since ids are the stable handle users and the model refer to.",
+     "input": "updateElement(form, 'colour', { id: 'first_name' }) when another element already holds id 'first_name' (model relays 'rename colour to first_name' while a first_name field exists).",
+     "actual": "normalise's uniqueId silently rewrites the requested id to 'first_name_2' and the op returns ok:true with summary 'Updated first_name_2 (select)'; nobody is told the requested name was taken, the submitted-data field name becomes one the user never chose, and later references to 'first_name' hit the wrong element. Rated 2 because uniqueId suffixing is plausibly intended design everywhere else in the module.",
+     "verdict": "rejected",
+     "reason": "I reproduced the claimed behavior on a clean copy and extended it with inputs the first checker did not try (slugify-only collisions, repeated renames, post-removal rename, and the actual toModelOutput text through createFormTools). The behavior is real but is the module's deliberate design: uniqueId (lib/form-ops.ts:83) is shared by addElements, updateElement, and option values; the architecture page documents that ids are 'made unique'; and no tool description, system prompt, README, or doc pr",
+     "tries": 0,
+     "commit": "e84753f1e23a3ec58640fd49a0426f215683a944"
+    },
+    {
+     "function": "addElements",
+     "line": 164,
+     "promise": "afterId is documented (signature and the add_elements tool: 'Insert right after the element with this id') as positioning the insertion, and an unknown non-empty afterId otherwise fails loudly ('No element with id ...').",
+     "input": "addElements(form, [{type:'divider'}], 'no_such_id', true) — both position args supplied with a bogus afterId; same outcome with a valid afterId plus atStart=true.",
+     "actual": "The atStart branch wins and afterId is never looked up or validated: the element goes to the very top, the op reports ok, and the conflicting/nonexistent afterId is dropped without any error — unlike every other bad-id path which fails.",
+     "verdict": "rejected",
+     "reason": "Rejected as a matter of API-design taste, independently confirming the first checker. I re-ran the claimed inputs myself plus three classes of input they had not tried: (1) the real sole ingress — createFormTools().add_elements via inputSchema.safeParse/execute/toModelOutput — which shows both args are accepted independently and the contradiction resolves deterministically with a truthful order report the model can act on; (2) empty-string afterId variants (treated as omission, coherent); (3) a ",
+     "tries": 0,
+     "commit": "e84753f1e23a3ec58640fd49a0426f215683a944"
+    },
+    {
+     "function": "normalise (validation filtering)",
+     "line": 124,
+     "promise": "Module header: flat elements are 'normalised and then strictly validated'; a malformed validation payload should produce the readable error every other malformed shape produces.",
+     "input": "Direct call addElements(form, [{type:'text', label:'Bio', validation: []}]) — an array passes the typeof==='object' guard at line 124, Object.entries([]) is empty, kept is empty, so candidate.validation is deleted at line 136. Same silent drop for a non-empty array of objects (numeric keys like '0' are never allowed).",
+     "actual": "The op returns ok:true and stores the element with no validation at all; garbage validation is silently accepted, while validation:'str' or validation:5 fails loudly with 'Invalid text element — validation: Invalid input: expected object...'. Inconsistent handling of malformed input on the exported-for-reuse surface.",
+     "verdict": "rejected",
+     "reason": "Tested through the public ops in hunt.test.tsx on a fresh copy: printed OK, exit 0. Both rejection grounds independently hold. (1) Policy: the filter at form-ops.ts:123-137 is explicitly commented ('keep only the rules this type supports, drop when empty') and matches the schema docstring ('only the ones matching the type are kept'); it treats arrays exactly like empty objects and junk-keyed objects, and my controls show unknown top-level keys are silently dropped too — so the claimed 'readable ",
+     "tries": 0,
+     "commit": "e84753f1e23a3ec58640fd49a0426f215683a944"
     }
    ]
   },
   "lib/form-schema.ts": {
    "hash": "4a0529c35086756d10c06ff03d19c60c742c2821",
-   "reviews": 1,
-   "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08",
+   "reviews": 2,
+   "commit": "e84753f1e23a3ec58640fd49a0426f215683a944",
    "claims": [
     {
      "function": "formSchema / id",
@@ -47,26 +69,15 @@
      "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
     },
     {
-     "function": "formSchema (text.validation.minLength/maxLength)",
-     "line": 52,
-     "promise": "Header comment: the schema is the single source of truth and every change the LLM makes is validated against it; minLength (int >=0) and maxLength (int >=1) carry no cross-check that they are compatible.",
-     "input": "Chat tool add_elements with {type:'text', id:'bio', label:'Bio', required:true, validation:{minLength:10, maxLength:5}}",
-     "actual": "addElements stores it unchanged and formSchema.safeParse accepts it, but validateElement then rejects literally every possible value, so the required field can never be filled and the form is permanently unsubmittable with alternating 'Use at least 10 characters'/'Use at most 5 characters' errors.",
-     "verdict": "waiting",
-     "reason": "proven, but not created: file_issues is off",
-     "tries": 1,
-     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
-    },
-    {
      "function": "option / select.options",
      "line": 15,
      "promise": "normalise() in form-ops.ts de-duplicates option values with a seen-set, implying option values are meant to be unique within select/radio/checkboxGroup, but the option schema and formSchema enforce no such uniqueness on the hand-edited JSON path.",
      "input": "Definition-tab JSON (also accepted via localStorage restore and the /api/chat body.form echo), e.g. a select/radio element with options [{value:'yes',label:'Yes (remote)'},{value:'yes',label:'Yes'}]",
      "actual": "formSchema accepts it; FormRenderer renders two <option value='yes'> entries with duplicate React keys and indistinguishable selection, and a radio marks both options checked simultaneously because checked={value === o.value}.",
-     "verdict": "waiting",
-     "reason": "proven, but not created: file_issues is off",
-     "tries": 1,
-     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+     "verdict": "held back",
+     "reason": "held back as minor (contrived trigger, visible harm): An operator hand-edits the form JSON in the Definition tab, duplicating an option block and leaving two options with the same value; JsonEditor applies it silently because it only checks duplicate element ids, and FormRenderer then keys options by value and mirrors checked state by value equality, so radios/selects/checkbox groups misbehave (all duplicates appear checked, a select shows the first duplicate's label). Every generated path alrea",
+     "tries": 0,
+     "commit": "e84753f1e23a3ec58640fd49a0426f215683a944"
     },
     {
      "function": "option (used by select/radio/checkboxGroup)",
@@ -74,39 +85,17 @@
      "promise": "Option value is the identity of a choice in submitted data, and JsonEditor applies any JSON that matches the schema; yet nothing enforces unique option values within an element — JsonEditor only dedupes element ids, not option values.",
      "input": "Hand-edited JSON pasted in the Definition tab: radio element 'fav' with options [{value:'tea',label:'Tea'},{value:'tea',label:'Tea (alt)'}]",
      "actual": "formSchema accepts it silently; in Preview both radio labels render checked after clicking either one, React renders duplicate keys, and a select with duplicate values submits identical data for different labels — no error is shown anywhere.",
-     "verdict": "waiting",
-     "reason": "proven, but not created: file_issues is off",
-     "tries": 1,
-     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
-    },
-    {
-     "function": "file.validation.accept",
-     "line": 134,
-     "promise": "accept is described as allowed extensions or MIME types (example ['.pdf','image/*']) but items are unconstrained strings, and the matcher in lib/validate.ts:12-19 only understands '.ext', 'type/*' or exact MIME equality.",
-     "input": "LLM (small local model) emits a file element with validation.accept=['pdf'] via add_elements; user then attaches a genuine report.pdf (name 'report.pdf', MIME type 'application/pdf') and submits the form.",
-     "actual": "Every gate passes it, then every attachment is rejected with 'report.pdf: allowed types are pdf' because no real file ever has MIME type 'pdf' — a required file field built this way makes the form permanently unsubmittable.",
-     "verdict": "waiting",
-     "reason": "proven, but not created: file_issues is off",
-     "tries": 1,
-     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
-    },
-    {
-     "function": "formJsonSchema / formSchema",
-     "line": 192,
-     "promise": "Header comment (lines 4-7): the schema is the single source of truth and the published JSON Schema (/api/schema) is generated from it, i.e. it is the contract for form definitions.",
-     "input": "formSchema.safeParse({\"title\":\"t\",\"elements\":[],\"bogus\":42}) and safeParse({\"elements\":[{\"id\":\"a\",\"type\":\"divider\",\"zz\":1}]) vs formJsonSchema() output",
-     "actual": "formSchema.safeParse ACCEPTS such input and silently strips the unknown keys (zod default strip mode), while formJsonSchema() emits additionalProperties:false on the top-level object and on every element branch — so the published schema rejects exactly what the runtime accepts, and when the runtime does accept it, it quietly drops data instead of reporting an error.",
-     "verdict": "waiting",
-     "reason": "proven, but not created: file_issues is off",
-     "tries": 1,
-     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+     "verdict": "held back",
+     "reason": "held back as minor (contrived trigger, visible harm): An operator hand-edits the form JSON in the Definition tab, duplicating an option block and leaving two options with the same value; JsonEditor applies it silently because it only checks duplicate element ids, and FormRenderer then keys options by value and mirrors checked state by value equality, so radios/selects/checkbox groups misbehave (all duplicates appear checked, a select shows the first duplicate's label). Every generated path alrea",
+     "tries": 0,
+     "commit": "e84753f1e23a3ec58640fd49a0426f215683a944"
     }
    ]
   },
   "lib/form-tools.ts": {
    "hash": "595d5f4669cf8aa1c1e7201bc63fb5e5fa12d264",
-   "reviews": 1,
-   "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08",
+   "reviews": 2,
+   "commit": "e84753f1e23a3ec58640fd49a0426f215683a944",
    "claims": [
     {
      "function": "add_elements (inputSchema / atStart vs afterId precedence)",
@@ -125,17 +114,39 @@
      "promise": "move_element: 'right after `afterId`, or to the top ... when `afterId` is omitted'; add_elements afterId: 'Insert right after the element with this id'. An id matching no element fails loudly ('No element with id ...'); omission is the only way to get default placement.",
      "input": "Model/tool call with afterId: \"\" — e.g. move_element.execute({id:'gamma', afterId:''}) on form [alpha,beta,gamma], or add_elements.execute({elements:[{type:'text',label:'Delta'}], afterId:''}). z.string().optional() accepts '', confirmed: move_element.inputSchema.safeParse({id:'a',afterId:''}).success === true.",
      "actual": "Empty string is falsy in the ops' truthiness checks (form-ops `else if (afterId)` / `if (afterId)`), so '' is treated as omitted: move_element silently moves the element to the TOP and add_elements silently appends at the END, both reporting OK - the requested position is dropped without any error, unlike an unknown non-empty id.",
-     "verdict": "waiting",
-     "reason": "proven, but not created: file_issues is off",
-     "tries": 1,
-     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+     "verdict": "held back",
+     "reason": "held back as minor (contrived trigger, negligible harm): In this LLM-driven form builder, afterId comes only from model-generated tool-call JSON; since element ids must match /^[a-z][a-z0-9_]*$/, an empty-string afterId can never name an element, so the truthiness fallback produces precisely the default placement that 'omitted' produces — the outcome matching the only sensible meaning of ''. A genuinely wrong-but-nonempty id still fails loudly, so nobody loses anything.",
+     "tries": 0,
+     "commit": "e84753f1e23a3ec58640fd49a0426f215683a944"
+    },
+    {
+     "function": "update_element (rename via changes.id)",
+     "line": 60,
+     "promise": "The tool description says it changes properties of one existing element, and every other failure mode in this toolset (and JsonEditor) fails loudly on a bad or duplicate id; a rename request names the target id explicitly.",
+     "input": "update_element {id:'comments', changes:{id:'name'}} while an element with id 'name' already exists.",
+     "actual": "Instead of an error the element is silently renamed to 'name_2' and the op returns ok:true; the requested name is dropped with no warning beyond the summary string naming the suffixed id.",
+     "verdict": "held back",
+     "reason": "held back as intended: Someone chatting with the assistant asks for a field to be renamed, and the model sends the new id via update_element; if another element already holds that id, updateElement (lib/form-ops.ts:201-214) keeps the requested id and excludes only the element being updated from `taken`, so uniqueId (lib/form-ops.ts:83-88) suffixes it to `name_2` and the op reports success naming that id — the form stays valid and functional, just with a different internal id than literally asked",
+     "tries": 0,
+     "commit": "e84753f1e23a3ec58640fd49a0426f215683a944"
+    },
+    {
+     "function": "update_element (empty-string changes.id)",
+     "line": 62,
+     "promise": "update_element forwards changes to updateElement, which guards with `if (!changes.id) merged.id = id` (form-ops.ts:211): an empty-string id is truthiness-treated as 'no rename asked for' while the call still reports success.",
+     "input": "update_element {id:'a', changes:{id:''}} — e.g. a model that emits an empty string instead of omitting the field.",
+     "actual": "The op returns OK 'Updated a' but the rename is silently dropped; unlike an unknown non-empty id, nothing tells the model the empty id was ignored.",
+     "verdict": "rejected",
+     "reason": "Wrote /tmp/hunt/reprove-47/src/hunt.test.tsx driving the real interface (createFormTools → tool.inputSchema.parse → execute → toModelOutput with the production call shape verified in the installed ai v7 runtime). It ran on the original code and printed OK (exit 0) in <1s: a control genuine-rename proved the harness works; the claimed input kept identity while applying sibling changes; new inputs the first checker did not try (whitespace-only id → normalized to type-derived id 'select'; rename on",
+     "tries": 0,
+     "commit": "e84753f1e23a3ec58640fd49a0426f215683a944"
     }
    ]
   },
   "lib/validate.ts": {
    "hash": "371bfc0292f4191878dcdd5e95dd7ae5f7a1fe4e",
-   "reviews": 1,
-   "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08",
+   "reviews": 2,
+   "commit": "e84753f1e23a3ec58640fd49a0426f215683a944",
    "claims": [
     {
      "function": "validateElement",
@@ -149,37 +160,26 @@
      "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
     },
     {
-     "function": "fileMatches",
-     "line": 16,
-     "promise": "File validation is meant to check a selection against the accept list that form-schema.ts documents as 'Allowed extensions or MIME types, e.g. [\".pdf\", \"image/*\"]'; FormRenderer passes the same list to <input accept> (FormRenderer.tsx:453), so the picker lets the user choose files.",
-     "input": "A file element whose validation.accept = [\"*.pdf\"] (or a bare token like [\"pdf\"]), such as one produced by an LLM tool call or pasted into JsonEditor, while the filler picks report.pdf (application/pdf).",
-     "actual": "Neither rule form matches: '*.pdf' does not start with '.' and does not end with '/*', so it falls through to an exact MIME comparison that no file.type can satisfy. Every file is rejected ('report.pdf: allowed types are *.pdf'), leaving a dead-end field the user can never make valid.",
+     "function": "validateElement (number case)",
+     "line": 57,
+     "promise": "The number branch promises 'Enter a number' for anything non-numeric (line 59), and form-schema describes required as 'Field must be filled in'.",
+     "input": "A number FormElement whose value is the whitespace string ' ', validated via validateElement (with and without min/max rules).",
+     "actual": "The emptiness check (lines 24-29) tests only '' not whitespace, and Number(' ') is 0 rather than NaN, so validation returns null and FormRenderer.submit coerces with Number(v) — a field never filled with a number silently passes and submits 0. Latent contract break in the exported function: browser <input type=number> sanitizes to '', so UI reachability is limited; same whitespace gap as the settled text-required claim but a different branch where coercion hides it even with no rules at all.",
      "verdict": "waiting",
-     "reason": "proven, but not created: file_issues is off",
-     "tries": 1,
-     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+     "reason": "over the candidate limit",
+     "tries": 0,
+     "commit": "e84753f1e23a3ec58640fd49a0426f215683a944"
     },
     {
-     "function": "FORMATS.url",
-     "line": 8,
-     "promise": "The url format promises 'Enter a valid URL (https://…)' — i.e. it should reject malformed URLs, not well-formed ones.",
-     "input": "A text field with validation.format='url' filled with http://localhost:3000 or http://intranet (well-formed URLs with dot-less authority hosts, common for local/intranet links).",
-     "actual": "/^https?:\\/\\/\\S+\\.\\S+$/ requires a literal dot in the authority, so these URLs are rejected with 'Enter a valid URL (https://…)' and the field can never be satisfied for that host.",
+     "function": "FORMATS.email",
+     "line": 7,
+     "promise": "Message promises 'Enter a valid email address'; the SYSTEM prompt routes every email question through validation.format email, and FormRenderer renders these fields as native <input type=email>, whose validity accepts dot-less domains.",
+     "input": "text element with validation.format='email' and value 'user@localhost' (or 'ana@local').",
+     "actual": "Rejected with 'Enter a valid email address': /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/ requires a literal dot in the domain, so such addresses can never be accepted however typed. Same over-strict-dot pattern as the settled FORMATS.url claim but a different regex and branch. Counterevidence found: zod v4 z.email() also rejects these strings, so repo behavior is self-consistent and RFC 5321 wants fully-qualified domains — borderline.",
      "verdict": "waiting",
-     "reason": "proven, but not created: file_issues is off",
-     "tries": 1,
-     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
-    },
-    {
-     "function": "validateElement",
-     "line": 27,
-     "promise": "form-schema describes required as 'Field must be filled in'; the form uses noValidate, so this emptiness check is the only gate (native HTML required rejects whitespace-only text).",
-     "input": "A form element {id:'name', type:'text', required:true}; user types three spaces (' ') and submits the form.",
-     "actual": "' ' is not caught by the emptiness check, validation passes, and the submitted data contains {name:' '} — a required field is satisfied with no real content.",
-     "verdict": "waiting",
-     "reason": "proven, but not created: file_issues is off",
-     "tries": 1,
-     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+     "reason": "over the candidate limit",
+     "tries": 0,
+     "commit": "e84753f1e23a3ec58640fd49a0426f215683a944"
     }
    ]
   }

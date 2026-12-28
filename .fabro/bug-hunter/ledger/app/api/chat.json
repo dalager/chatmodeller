@@ -3,8 +3,8 @@
  "files": {
   "app/api/chat/route.ts": {
    "hash": "8908bdb2729b048eb916f53678f64bf29f30328b",
-   "reviews": 1,
-   "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08",
+   "reviews": 2,
+   "commit": "e84753f1e23a3ec58640fd49a0426f215683a944",
    "claims": [
     {
      "function": "POST",
@@ -38,6 +38,17 @@
      "reason": "held back as minor (common trigger, negligible harm): A user pressing Stop (or closing the tab) mid-turn aborts the fetch, but POST /api/chat (app/api/chat/route.ts:60) never wires req.signal into streamText, so the upstream model keeps generating in the background until it completes naturally (up to maxDuration=300s); the user sees a correctly stopped chat while tokens silently keep accruing on the configured API key.",
      "tries": 0,
      "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    },
+    {
+     "function": "POST",
+     "line": 57,
+     "promise": "The route turns bad configuration into a readable message (the OPENAI_MODEL guard at :34) and README/.env.example present any OpenAI-compatible endpoint as sufficient setup.",
+     "input": "OPENAI_MODEL set but OPENAI_API_KEY unset or empty, e.g. pointing at a local endpoint the user forgot to authenticate.",
+     "actual": "apiKey undefined makes the provider omit the Authorization header entirely (...apiKey && {Authorization}), so the request leaves unauthenticated and the user sees whatever opaque error the remote endpoint answers with, rather than the route's own configuration wording.",
+     "verdict": "waiting",
+     "reason": "over the candidate limit",
+     "tries": 0,
+     "commit": "e84753f1e23a3ec58640fd49a0426f215683a944"
     }
    ]
   }
