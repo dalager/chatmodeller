@@ -1,11 +1,12 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["why", "trigger", "harm", "hold"],
+  "required": ["why", "trigger", "harm", "hold", "reported_as"],
   "properties": {
     "why": { "type": "string", "minLength": 1, "description": "One or two sentences, from what a person does to what goes wrong for them" },
     "trigger": { "enum": ["common", "plausible", "contrived"] },
     "harm": { "enum": ["serious", "visible", "negligible"] },
-    "hold": { "enum": ["none", "intended", "unreachable"] }
+    "hold": { "enum": ["none", "intended", "unreachable"] },
+    "reported_as": { "type": ["integer", "null"], "description": "Number of the existing issue that describes this bug, or null" }
   }
 }

@@ -363,8 +363,7 @@ print('%d confirmed, %d rejected, %d unproven, %d not checked' % tuple(len(out[k
 for e in out['confirmed']:
     print(e['severity'], e['candidate'], '%s:%d' % (e['file'], e['line']), e['title'], '[' + e['verdict'] + ']')
 bugs = [dict(candidate=e['candidate'], title=e['title'][:300], file=e['file'], function=e['function'], line=e['line'], input=e['input'][:400], actual=e['actual'][:500]) for e in out['confirmed'] if e.get('rerun') == 'reproduced']
-issues = [dict(number=k['number'], title=k['title'], text=k['text'][:300]) for k in json.load(open(S + 'known.json'))]
-print(json.dumps(dict(context_updates=dict(group_items=[dict(bugs=bugs, issues=issues)] if bugs else []))))
+print(json.dumps(dict(context_updates=dict(group_items=[dict(bugs=bugs)] if bugs else []))))
 "]
 
     // Several candidates can be one bug. A single branch, so that a failure
@@ -393,13 +392,14 @@ else:
         names = [n for n in dict.fromkeys(x for x in g['candidates'] if isinstance(x, str)) if n in proven and n not in used]
         used.update(names)
         if names:
-            plan.append(dict(candidates=names, title=g.get('title'), reported_as=g.get('reported_as')))
+            plan.append(dict(candidates=names, title=g.get('title')))
     left = [n for n in proven if n not in used]
-    plan += [dict(candidates=[n], title=None, reported_as=None) for n in left]
+    plan += [dict(candidates=[n], title=None) for n in left]
     print('%d proven claims are %d bugs; %d were in no group' % (len(proven), len(plan), len(left)))
 json.dump(plan, open(S + 'groups.json', 'w'))
+issues = [dict(number=k['number'], title=k['title'], text=k['text'][:500]) for k in json.load(open(S + 'known.json'))]
 keep = ('candidate', 'title', 'file', 'function', 'line', 'input', 'expected', 'actual')
-items = [dict(title=g['title'] or proven[g['candidates'][0]]['title'], candidates=[{k: proven[n][k] for k in keep} for n in g['candidates']]) for g in plan or []]
+items = [dict(title=g['title'] or proven[g['candidates'][0]]['title'], candidates=[{k: proven[n][k] for k in keep} for n in g['candidates']], issues=issues) for g in plan or []]
 print(json.dumps(dict(context_updates=dict(judge_items=items))))
 "]
 
@@ -449,21 +449,22 @@ lowest = int({{ inputs.min_impact }})
 todo, errors = [], []
 for i, g in enumerate(plan or []):
     v = results.get(i, {}).get('context_updates', {}).get('output.judge')
-    held = 'not created: the judge failed'
+    held, same = 'not created: the judge failed', None
     if isinstance(v, dict):
-        held, why = None, ' '.join(v['why'].split())[:500]
+        held, same, why = None, v['reported_as'], ' '.join(v['why'].split())[:500]
         harm = HARM[v['harm']]
         # 0 to 4, and nothing that nobody notices
         impact = TRIGGER[v['trigger']] + harm if harm else 0
         for n in g['candidates']:
             proven[n].update(impact=impact, trigger=v['trigger'], harm=v['harm'], impact_reason=why)
-        if v['hold'] != 'none':
+        # Losing work or a broken feature is never filed away as a design choice
+        if v['hold'] != 'none' and not (v['hold'] == 'intended' and v['harm'] == 'serious'):
             held = 'held back as %s: %s' % (v['hold'], why)
         elif impact < lowest:
             held = 'held back as minor (%s trigger, %s harm): %s' % (v['trigger'], v['harm'], why)
     else:
         errors.append('+'.join(g['candidates']) + ' ' + held)
-    todo.append((g['candidates'], g['title'], g['reported_as'], held))
+    todo.append((g['candidates'], g['title'], same, held))
 if plan is None:
     errors.append('The bugs could not be grouped, so none were filed')
     for e in proven.values():
