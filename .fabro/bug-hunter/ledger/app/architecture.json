@@ -1,0 +1,23 @@
+{
+ "version": 1,
+ "files": {
+  "app/architecture/page.tsx": {
+   "hash": "7a82316dc9bdea33ef070a516a5e8272b228148d",
+   "reviews": 1,
+   "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08",
+   "claims": [
+    {
+     "function": "ArchitecturePage (BUILD diagram note)",
+     "line": 70,
+     "promise": "The BUILD sequence diagram quotes the exact one-line tool result fed back to the model: 'OK. Added 15 elements. Order is now ...'. Readers use these quotes to understand (and debug) the model-facing protocol.",
+     "input": "Any successful add_elements call (test used 15 flat divider elements through createFormTools/add_elements/toModelOutput), compared against the note quoted in the BUILD sequence diagram at app/architecture/page.tsx line 70.",
+     "actual": "describe() emits 'OK. Added 15 elements. Element order is now: ...' — the note drops the word 'Element'. The page even quotes the same format correctly in the 'What goes over the wire' section (lines 321-322), so it contradicts itself and misquotes its own code.",
+     "verdict": "held back",
+     "reason": "held back as minor (common trigger, negligible harm): Someone clicks 'How it works' on the home page (app/page.tsx:66) and reads the static /architecture explainer, where the BUILD diagram's note quotes the model-facing tool result as \"Order is now ...\" while lib/form-tools.ts:32 actually emits \"Element order is now: ...\" — the same page quotes it correctly later at lines 321-322, so the two quotes contradict each other, but the surrounding explanation still conveys that the model receives a com",
+     "tries": 0,
+     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    }
+   ]
+  }
+ }
+}
