@@ -1,0 +1,45 @@
+{
+ "version": 1,
+ "files": {
+  "app/api/chat/route.ts": {
+   "hash": "8908bdb2729b048eb916f53678f64bf29f30328b",
+   "reviews": 1,
+   "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08",
+   "claims": [
+    {
+     "function": "POST",
+     "line": 49,
+     "promise": "Comment: 'The browser owns the form; it sends the current version with every message', and the system prompt tells the model the shown form is authoritative.",
+     "input": "POST /api/chat with body { messages: [...], form: <a realistic non-empty form that fails formSchema, e.g. an element with validation.format:'phone'> , selectedId } — reachable via direct API calls, stale client bundles, or malformed payloads",
+     "actual": "The submitted form is silently discarded and replaced by emptyForm; the model is told the form is empty, its tool results are built on emptyForm, and the client applies each result via onFormChange — replacing the user's real form with no error surfaced anywhere.",
+     "verdict": "held back",
+     "reason": "held back as minor (contrived trigger, visible harm): A user of Chatmodeller can never trigger this: every source of the form the browser sends is validated with the same formSchema first — tool results are strictly re-parsed in normalise() (lib/form-ops.ts:147), localStorage data is rejected on load (app/page.tsx:23), and manual JSON edits are only committed after parsing (components/JsonEditor.tsx:40) — so the silent emptyForm fallback at app/api/chat/route.ts:49 only fires when someone posts ",
+     "tries": 0,
+     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    },
+    {
+     "function": "POST",
+     "line": 41,
+     "promise": "This is the endpoint the browser posts {messages, form, selectedId} to, and the route already guards one bad-config case with a readable JSON error (missing OPENAI_MODEL); anything else should surface a comprehensible failure.",
+     "input": "A POST to /api/chat whose body is not valid JSON or is empty (broken client, stale tab, curl probe), or a JSON body whose \"messages\" field is not an array — in a properly configured deployment (OPENAI_MODEL set), since the config guard short-circuits earlier otherwise.",
+     "actual": "await req.json() throws SyntaxError (and convertToModelMessages throws TypeError on a non-array messages), which escapes the handler uncaught; Next answers with an opaque 500 body instead of the route's own error style.",
+     "verdict": "held back",
+     "reason": "held back as minor (contrived trigger, negligible harm): The only caller of POST /api/chat is the chat panel (components/Chat.tsx), whose requests are serialized by useChat/DefaultChatTransport and therefore always contain valid JSON with a genuine messages array, so the unguarded req.json() at app/api/chat/route.ts:41 and convertToModelMessages at :74 can only blow up when someone probes the endpoint with a hand-built body (curl, script); then Next.js answers with an opaque 500 instead of the r",
+     "tries": 0,
+     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    },
+    {
+     "function": "POST",
+     "line": 60,
+     "promise": "Chat.tsx shows a Stop button while status is submitted/streaming and calls stop(), which aborts the client fetch — i.e. the turn is cancelled.",
+     "input": "User presses Stop (or closes the tab) halfway through a long tool-loop turn: the client fetch is aborted and Next.js fires req.signal mid-request.",
+     "actual": "streamText is created without abortSignal: req.signal and nothing in the handler observes the request signal, so the upstream LLM request keeps generating until it finishes (maxDuration allows 300 s) even though the browser has hung up; the work and cost continue silently.",
+     "verdict": "held back",
+     "reason": "held back as minor (common trigger, negligible harm): A user pressing Stop (or closing the tab) mid-turn aborts the fetch, but POST /api/chat (app/api/chat/route.ts:60) never wires req.signal into streamText, so the upstream model keeps generating in the background until it completes naturally (up to maxDuration=300s); the user sees a correctly stopped chat while tokens silently keep accruing on the configured API key.",
+     "tries": 0,
+     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    }
+   ]
+  }
+ }
+}

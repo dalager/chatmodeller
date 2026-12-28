@@ -1,0 +1,11 @@
+{
+ "version": 1,
+ "files": {
+  "app/api/schema/route.ts": {
+   "hash": "5a35c1b61f008cac0d68afbbfcd82a6006494730",
+   "reviews": 1,
+   "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08",
+   "claims": []
+  }
+ }
+}

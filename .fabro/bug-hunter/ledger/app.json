@@ -1,0 +1,69 @@
+{
+ "version": 1,
+ "files": {
+  "app/globals.css": {
+   "hash": "9383cb9d7775a66b37ecf9743c427727c8f59338",
+   "reviews": 1,
+   "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08",
+   "claims": [
+    {
+     "function": ".just-changed (keyframes 'changed')",
+     "line": 41,
+     "promise": "Comment: 'Elements the assistant just added or changed light up briefly' — each change should visibly flash.",
+     "input": "A streaming EDIT turn like the documented flow (app/architecture/page.tsx): update_element then another change on the same element, e.g. a selected rating element updated twice (max 5→10, then label tweak); Chat.tsx:65 applies each streamed tool output immediately, so both form updates commit far inside the 1.8s animation.",
+     "actual": "FormRenderer produces an identical className across both updates, so the CSS animation never restarts; the second change gets no new flash and the element just stays lit from the first run.",
+     "verdict": "held back",
+     "reason": "held back as minor (plausible trigger, negligible harm): A user asks the assistant for two successive tweaks to the same field (e.g. raise a rating's max, then adjust its label); the model may issue two update_element calls in one turn, and Chat.tsx:65 applies each streamed result immediately while FormRenderer re-applies a byte-identical className to the same keyed node, so the 1.8s `changed` animation from the first tweak keeps running and the second tweak never restarts the flash promised by ",
+     "tries": 0,
+     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    }
+   ]
+  },
+  "app/layout.tsx": {
+   "hash": "16c7dd9674a6dc73993c8f2f5b7e9b183c916a64",
+   "reviews": 1,
+   "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08",
+   "claims": []
+  },
+  "app/page.tsx": {
+   "hash": "dea9835e6c08c32e3cdff6d2b8a75d6421d5cbb0",
+   "reviews": 1,
+   "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08",
+   "claims": [
+    {
+     "function": "Page (tab rendering)",
+     "line": 107,
+     "promise": "Users can move between tabs and come back later; the Definition tab is presented as the place to compose the form as JSON, and the app advertises that your work persists.",
+     "input": "On the Definition tab, type an incomplete/invalid JSON draft into the editor (e.g. an unterminated object such as { \"title\": \"Café feedback\", \"description\": \"How was v), click the Preview tab, then click Definition again.",
+     "actual": "{tab === 'Definition' && <JsonEditor/>} unmounts the editor on every tab switch, destroying its text/problem state; returning remounts it reset to the canonical form, so the entire draft is silently lost.",
+     "verdict": "waiting",
+     "reason": "proven, but not created: file_issues is off",
+     "tries": 1,
+     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    },
+    {
+     "function": "persist useEffect",
+     "line": 34,
+     "promise": "The persistence comment ('the form lives in the browser and survives a reload') implies one coherent saved state across all windows of the app.",
+     "input": "App open in two tabs. Tab B builds/saves a form (e.g. adds name_field via the chat tool or Definition tab) so localStorage holds the new blob. Tab A, still holding the in-memory copy loaded at its own mount, then performs any form-affecting action (e.g. adds email_field in its Definition editor).",
+     "actual": "Tab A's persist effect writes its entire stale blob over tab B's newer save. No 'storage' event listener exists anywhere in the repo (grep confirmed), so the data loss is silent.",
+     "verdict": "waiting",
+     "reason": "proven, but not created: file_issues is off",
+     "tries": 1,
+     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    },
+    {
+     "function": "Page (isEmpty)",
+     "line": 43,
+     "promise": "isEmpty names and drives the 'No form yet' preview and the disabled state of 'Clear form' — i.e. it should be true only when there is genuinely nothing to show or clear.",
+     "input": "FormDefinition {\"elements\":[],\"submitLabel\":\"Send\"} — persisted under localStorage key 'chatmodeller.form' (reachable via a JsonEditor edit in the Definition tab, or chat set_form_settings({submitLabel}) on an empty form), then the real Page component is rendered.",
+     "actual": "isEmpty ignores submitLabel: Preview claims 'No form yet' and 'Clear form' stays disabled even though the Definition tab and localStorage hold a non-empty form the user cannot clear from the header.",
+     "verdict": "waiting",
+     "reason": "proven, but not created: file_issues is off",
+     "tries": 1,
+     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    }
+   ]
+  }
+ }
+}

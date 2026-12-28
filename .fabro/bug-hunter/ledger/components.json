@@ -1,0 +1,175 @@
+{
+ "version": 1,
+ "files": {
+  "components/Chat.tsx": {
+   "hash": "267be1d2e105d41ec49f58ef7266cd5a466a3181",
+   "reviews": 1,
+   "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08",
+   "claims": [
+    {
+     "function": "Chat (send / busy guard)",
+     "line": 73,
+     "promise": "'if (!trimmed || busy) return' plus hiding Send while busy promise at most one in-flight request; the SDK's AbstractChat.sendMessage has no concurrency guard of its own.",
+     "input": "Two synchronous Enter keydown events dispatched back-to-back in the same JS task on the message textarea of the real Chat component (no React render can occur between them).",
+     "actual": "Both calls reach sendMessage, producing two parallel /api/chat POSTs, two user messages, and interleaved responses.",
+     "verdict": "held back",
+     "reason": "held back as minor (contrived trigger, visible harm): The test dispatches two Enter keydown events synchronously in one JS task, before React can re-render, so the render-scoped `busy` flag in Chat (components/Chat.tsx:53,73) is still false for both and both reach sendMessage, posting twice to /api/chat. Real browsers deliver keyboard/click events one per task and React flushes discrete-event state updates synchronously between them — the report's own comparison confirms a macrotask gap yields a",
+     "tries": 0,
+     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    },
+    {
+     "function": "Chat (auto-scroll effect)",
+     "line": 81,
+     "promise": "The message area is an overflow-y-auto scroller meant for reading the conversation history; following new content should not fight the reader's position.",
+     "input": "During a long multi-tool streaming response (route.ts allows up to 8 steps via stopWhen: isStepCount(8)), the user scrolls up in the overflow-y-auto message area to re-read earlier messages while chunks keep arriving.",
+     "actual": "The effect's deps are [messages, status] and it unconditionally calls scrollTo({top: scrollHeight}) with no near-bottom check, so every streamed update yanks the viewport back to the bottom and the user can never stay scrolled up.",
+     "verdict": "waiting",
+     "reason": "proven, but not created: file_issues is off",
+     "tries": 1,
+     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    },
+    {
+     "function": "ToolStep",
+     "line": 242,
+     "promise": "Doc comment line 231: 'One tool call, shown as a compact step: pending",
+     "input": "User sends a message; while the assistant's tool call is executing (its part sits in 'input-available'/'input-streaming', e.g. add_elements after tool-input-available with output still running server-side), the user clicks Stop — or the connection drops. No output chunk ever arrives for that toolCallId.",
+     "actual": "what changed (or why not).' Implies each step resolves to a summary, an error, or a failure. -> The abandoned part keeps its pending state forever; ToolStep renders the neutral-dot label ('Adding elements...') indefinitely beside a finished, non-busy chat, implying work is still running when it was cancelled.",
+     "verdict": "waiting",
+     "reason": "proven, but not created: file_issues is off",
+     "tries": 1,
+     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    }
+   ]
+  },
+  "components/FormRenderer.tsx": {
+   "hash": "3106fec289b54ca4b3db7e2c97b3dcfea7b3e782",
+   "reviews": 1,
+   "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08",
+   "claims": [
+    {
+     "function": "Control (file case)",
+     "line": 436,
+     "promise": "Every Control case must cope with any leftover value keyed by el.id, because values survive type edits made via chat or the Definition tab while Preview stays mounted; the sibling cases at least degrade silently, but the file case calls array methods unconditionally on `(value as File[]) ?? []`.",
+     "input": "Type 'apple' into a text field on the Preview tab, then change that element's type to 'file' via the chat assistant (update_element allows type changes) without leaving Preview, so FormRenderer's internal values still hold the string 'apple' under el.id.",
+     "actual": "`(value as File[]) ?? []` keeps the truthy string; `files.length > 1` passes ('apple'.length === 5) and `files.map(...)` throws TypeError: files.map is not a function during render. With no error boundary anywhere (app/layout.tsx), React 19 tears down the entire root — the whole app white-screens, not just the control. The same unchecked cast also breaks submit at line 76 (`(v as File[] | undefined) ?? []).map(f => f.name)`). Related to the known uncast-carryover family, but a distinct location ",
+     "verdict": "waiting",
+     "reason": "proven, but not created: file_issues is off",
+     "tries": 1,
+     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    },
+    {
+     "function": "useChangedIds",
+     "line": 23,
+     "promise": "Comment (line 12): highlights ids that are new or changed vs the previous render; the effect promises the 'just changed' flash auto-clears after 1800ms via the timer at lines 28-29.",
+     "input": "An element changes (flash starts, 1800ms clear-timer armed), then within that window another render delivers a newly built but structurally identical elements array in its own render pass — exactly what Chat.tsx produces when a redundant/no-op tool result streams in (update_element repeating the same values, move_element to the same position, since every op returns a fresh {...form, elements:[...]} object and each output-available part is applied in a separate pass).",
+     "actual": "React runs the previous effect's cleanup before the next effect, which cancels the pending clear-timer; the `if (!ids.length) return` branch then neither schedules a replacement timer nor resets `changed`, so the just-changed highlight sticks on those elements permanently instead of clearing after 1.8s.",
+     "verdict": "held back",
+     "reason": "held back as minor (plausible trigger, negligible harm): A user edits the form through the chat assistant, and a redundant tool result (repeat update with the same values, or moving an element already in place) lands within 1.8 s of a real edit; FormRenderer's effect cleanup cancels the clear-timer (components/FormRenderer.tsx:29) and the empty-diff early return (line 23) leaves the internal `changed` set stale. Because .just-changed is a one-shot 1.8 s CSS animation with no fill mode that ends ",
+     "tries": 0,
+     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    },
+    {
+     "function": "Control (select/checkboxGroup/rating)",
+     "line": 379,
+     "promise": "Option lists should behave like the chat path guarantees (form-ops uniqueId dedupes option values) and render one distinct choice per option.",
+     "input": "Definition tab JSON: checkboxGroup element with options [{\"value\":\"a\",\"label\":\"Cheese\"},{\"value\":\"a\",\"label\":\"Extra cheese\"}] (duplicate option values, unique element ids)",
+     "actual": "Checking either box checks BOTH (checked={picked.includes(o.value)} mirrors the shared value), unchecking either clears both, a select shows the wrong duplicate's label, and React emits duplicate-key warnings — the UI misbehaves silently instead of flagging the bad input.",
+     "verdict": "waiting",
+     "reason": "proven, but not created: file_issues is off",
+     "tries": 1,
+     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    },
+    {
+     "function": "FormRenderer (values/errors state)",
+     "line": 44,
+     "promise": "Reached through slice flows (page.tsx renders it; JsonEditor/chat delete and re-add elements): a field's entered data should belong to the element that existed, not resurface in a different element later.",
+     "input": "Render FormRenderer with a heading plus a text field id 'email'; type 'typed@example.com' into it; remove the email element via removeElements (form still non-empty, so the renderer stays mounted); then add a new element via addElements with label 'Email', whose slugified id reuses the freed 'email'.",
+     "actual": "values/errors maps are keyed by element id and never pruned when elements are removed, so the previously typed value reappears pre-filled in the brand-new field.",
+     "verdict": "waiting",
+     "reason": "proven, but not created: file_issues is off",
+     "tries": 1,
+     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    },
+    {
+     "function": "FormRenderer",
+     "line": 44,
+     "promise": "A half-filled preview form should survive normal navigation; app/page.tsx:90-106 conditionally renders FormRenderer per tab, so switching tabs unmounts it.",
+     "input": "With a non-empty form loaded, type an answer (e.g. \"Alice\") into a Preview-tab field, click the 'Schema' (or 'Definition') tab, then click 'Preview' again.",
+     "actual": "values, errors and the submitted-data panel live only in FormRenderer's local useState and are silently discarded on unmount — the form comes back completely empty.",
+     "verdict": "waiting",
+     "reason": "proven, but not created: file_issues is off",
+     "tries": 1,
+     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    },
+    {
+     "function": "Control (text vs textarea maxLength)",
+     "line": 311,
+     "promise": "validation.maxLength carries the same meaning for both free-text controls — the validator promises an 'Use at most N characters' error for exceeding it — yet the text case enforces it via the native maxLength attribute (hard cap) while the textarea case only renders a counter.",
+     "input": "Form with two optional elements sharing validation.maxLength = 5 — one type:'text', one type:'textarea' — then paste a 20-character string into each.",
+     "actual": "The text input silently truncates the paste to 5 characters (browser-enforced attribute), so its 'at most 5 characters' validation rule can never fire and characters are lost with no feedback; the textarea keeps all 20 characters, turns the counter red and only errors at submit. Identical rules produce two different behaviors, and one of the two error messages is unreachable.",
+     "verdict": "held back",
+     "reason": "held back as intended: Someone test-driving a generated form pastes more characters than a length-limited single-line field allows and sees the extra characters simply never appear, because FormRenderer hands validation.maxLength to the native maxLength attribute (components/FormRenderer.tsx:311), whereas the same rule on a textarea keeps the text and shows a red counter (lines 317-338). Nothing else follows: both controls still enforce the same cap, the 'submit' action only prints a local JSON ",
+     "tries": 0,
+     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    }
+   ]
+  },
+  "components/JsonEditor.tsx": {
+   "hash": "634a087da73ad902171b11fbd7d8fc4a837e4681",
+   "reviews": 1,
+   "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08",
+   "claims": [
+    {
+     "function": "JsonEditor (follow-elsewhere useEffect)",
+     "line": 22,
+     "promise": "Comment line 18: 'follow changes made elsewhere (the assistant), unless they match our own edit' — the guard exists so semantically-equal user text is kept.",
+     "input": "In the Definition tab, paste/type schema-valid JSON whose key order differs from the zod shape order, e.g. {\"elements\":[{\"type\":\"divider\",\"id\":\"d1\"}],\"title\":\"Hi\"} (elements before title; 'type' before 'id' inside the element)",
+     "actual": "zod parse output reorders keys to shape order (verified: input 'elements,submitLabel,title' -> output 'title,submitLabel,elements'), so the equality check fails even when the data matches and the effect immediately replaces the user's text with the canonically-reordered version right after their edit is applied. Only exact shape-order input survives the guard.",
+     "verdict": "waiting",
+     "reason": "proven, but not created: file_issues is off",
+     "tries": 1,
+     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    },
+    {
+     "function": "JsonEditor.edit",
+     "line": 46,
+     "promise": "edit() validates the pasted form (schema + duplicate element ids) before applying, promising the rest of the app receives forms with its invariants; the chat path guarantees unique option values (form-ops normalise dedupes options via a seen-set).",
+     "input": "In the Definition tab, paste {\"elements\":[{\"id\":\"pick\",\"type\":\"radio\",\"label\":\"Pick one\",\"options\":[{\"value\":\"a\",\"label\":\"A\"},{\"value\":\"a\",\"label\":\"B\"}]}]} into the JsonEditor textarea (two options sharing value \"a\").",
+     "actual": "Only element ids are checked for duplicates; duplicate option values pass validation and break the preview: React duplicate-key warning, and clicking the second option leaves the first radio checked (inconsistent group); select/radio submissions cannot distinguish the choices.",
+     "verdict": "waiting",
+     "reason": "proven, but not created: file_issues is off",
+     "tries": 1,
+     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    },
+    {
+     "function": "JsonEditor (follow-changes useEffect)",
+     "line": 22,
+     "promise": "Comment on lines 18-19: 'follow changes made elsewhere (the assistant), unless they match our own edit' — the editor should keep the user's own text when their edit is what changed the form.",
+     "input": "Render <JsonEditor form={f} onChange={setForm}/>; the textarea shows the canonical JSON. The user types/pastes schema-valid JSON whose keys are in natural order, e.g. an element written as {\"type\":\"heading\",\"id\":\"intro\",\"text\":\"Hello world\",\"level\":1} (type before id, as most people write it; the heading schema declares id, type, level, text).",
+     "actual": "The edit applies, but zod reorders parsed keys to shape order, so normalize(text) !== canonical and the effect replaces the whole textarea with the reordered canonical version — the user's text is rewritten under the caret mid-edit, breaking the stated exception for own edits.",
+     "verdict": "waiting",
+     "reason": "proven, but not created: file_issues is off",
+     "tries": 1,
+     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    },
+    {
+     "function": "JsonEditor.edit",
+     "line": 40,
+     "promise": "Footer promises 'Edits that match the schema are applied to the form as you type', and /api/schema publishes additionalProperties:false — extra properties are not part of a form definition.",
+     "input": "In the Definition tab, type/paste {\"title\":\"Hi\",\"elements\":[],\"note\":\"keep me?\"} into components/JsonEditor.tsx (any definition containing a property not in the schema, e.g. a typo like \"helpText\"→\"helptext\")",
+     "actual": "zod strips unknown keys, safeParse succeeds, the edit is applied silently minus the extra key, then the effect rewrites the textarea deleting what the user typed — no error ever explains it, while the published schema calls such input invalid.",
+     "verdict": "waiting",
+     "reason": "proven, but not created: file_issues is off",
+     "tries": 1,
+     "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08"
+    }
+   ]
+  },
+  "components/Mermaid.tsx": {
+   "hash": "f065f9c4d9e569e1e434793c5363dfda03005a3e",
+   "reviews": 1,
+   "commit": "d15e995bca82823f848b3b05d539fd85a75fcb08",
+   "claims": []
+  }
+ }
+}
