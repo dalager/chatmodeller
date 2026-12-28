@@ -1,0 +1,668 @@
+digraph BugHunter {
+    graph [
+        goal="Find real bugs in this codebase and report only the ones that are proven",
+        default_fidelity="truncate",
+        model_stylesheet="
+            *            { reasoning_effort: low; }
+            #read        { reasoning_effort: high; }
+            #second_look { reasoning_effort: high; }
+            #prove       { reasoning_effort: high; }
+            #re_prove    { reasoning_effort: xhigh; }
+            #group       { reasoning_effort: high; }
+            #judge       { reasoning_effort: high; }
+        "
+    ]
+    rankdir=LR
+
+    start [shape=Mdiamond, label="Start"]
+    exit  [shape=Msquare, label="Exit"]
+
+    // Dependencies go to /tmp/hunt, never into the checkout. Copies made below
+    // /tmp/hunt resolve them by walking up to /tmp/hunt/node_modules.
+    setup [label="Set up", timeout="10m", on_failure="exit", script="
+set -euo pipefail
+mkdir -p /tmp/hunt/state /tmp/hunt/bin
+base=$(git rev-parse HEAD)
+# Fabro adds an empty checkpoint commit that GitHub never sees: use the one below it
+while parent=$(git rev-parse -q --verify $base^) && git diff --quiet $parent $base; do base=$parent; done
+echo $base > /tmp/hunt/state/base
+pwd > /tmp/hunt/state/repo
+cat > /tmp/hunt/bin/copy-code <<'SH'
+#!/bin/bash
+set -euo pipefail
+mkdir -p $1/src
+git -C $(cat /tmp/hunt/state/repo) archive $(cat /tmp/hunt/state/base) | tar -x -C $1/src
+echo $1/src
+SH
+chmod +x /tmp/hunt/bin/copy-code
+cp package.json package-lock.json /tmp/hunt/
+cd /tmp/hunt
+npm ci --ignore-scripts --no-audit --no-fund
+npm install --no-save --ignore-scripts --no-audit --no-fund tsx@4.23.16 jsdom@31.3.0 @testing-library/react@16.3.3
+/tmp/hunt/node_modules/.bin/tsx --version
+"]
+
+    // Reported bugs are handed to every reader, so nobody hunts for them again.
+    known [label="Check reported bugs", language="python", timeout="5m", max_retries=2, on_failure="exit", script="
+import json, os, re, subprocess, urllib.request
+S = '/tmp/hunt/state/'
+API = os.environ.get('GITHUB_API_URL', 'https://api.github.com')
+TOKEN = os.environ.get('ISSUES_TOKEN', '').strip()
+def call(path, body=None):
+    head = {'Accept': 'application/vnd.github+json', 'User-Agent': 'bug-hunter', 'X-GitHub-Api-Version': '2022-11-28'}
+    if TOKEN:
+        head['Authorization'] = 'Bearer ' + TOKEN
+    req = urllib.request.Request(API + path, data=body and json.dumps(body).encode(), headers=head)
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
+MARK = re.compile('<!-- bug-hunter (.*?) -->', re.S)
+def reported(slug):
+    # Open bugs, and bugs closed as not planned. A bug closed as fixed may be found again.
+    # The repo may be public, so only text from people who can write to it is used.
+    page, kept = 1, []
+    while True:
+        batch = call('/repos/%s/issues?state=all&labels=bug&per_page=100&page=%d' % (slug, page))
+        for i in batch:
+            if 'pull_request' in i or i['author_association'] not in ('OWNER', 'MEMBER', 'COLLABORATOR'):
+                continue
+            if i['state'] == 'open' or i.get('state_reason') == 'not_planned':
+                kept.append(i)
+        if len(batch) < 100:
+            return kept
+        page += 1
+url = subprocess.check_output(['git', 'remote', 'get-url', 'origin'], text=True).strip()
+slug = re.sub('[.]git$', '', re.split('github[.]com[:/]', url)[-1])
+skip_known = '{{ inputs.skip_known }}'.strip(chr(34)).lower() == 'true'
+if '{{ inputs.file_issues }}'.strip(chr(34)).lower() == 'true':
+    if not skip_known:
+        raise SystemExit('With skip_known off, reported bugs would be filed again. Run with -I file_issues=false too')
+    if not TOKEN:
+        raise SystemExit('ISSUES_TOKEN is empty, so no issues could be created at the end. Set the secret, or run with -I file_issues=false')
+    if not call('/repos/' + slug)['has_issues']:
+        raise SystemExit('Issues are turned off for ' + slug)
+tracked = [f for f in subprocess.check_output(['git', 'ls-files', '-z'], text=True).split(chr(0)) if '/' in f]
+known = []
+for i in reported(slug) if skip_known else []:
+    body = i['body'] or ''
+    places, mark = [], MARK.search(body)
+    if mark:
+        try:
+            places = json.loads(mark.group(1))['places']
+        except (ValueError, KeyError, TypeError):
+            pass
+    files = sorted(set(p['file'] for p in places)) or [f for f in tracked if f in i['title'] + ' ' + body]
+    known.append(dict(number=i['number'], title=i['title'][:200], files=files, places=places, text=MARK.sub('', body).strip()[:600]))
+json.dump(slug, open(S + 'slug.json', 'w'))
+json.dump(known, open(S + 'known.json', 'w'))
+print('%d reported bugs in %s will be skipped' % (len(known), slug) if skip_known else 'skip_known is off: hunting as if nothing had been reported')
+for k in known:
+    print('#%d' % k['number'], k['title'])
+"]
+
+    // Every source file lands in exactly one slice.
+    slice [label="Slice the code", language="python", output_schema="routing", on_failure="exit", script="
+import json, math, os, re, subprocess
+S = '/tmp/hunt/state/'
+L = '.fabro/bug-hunter/ledger/'
+def ledger():
+    # What earlier runs learned, one file per source folder. Only what is committed counts.
+    files = {}
+    for path in subprocess.check_output(['git', 'ls-files', '-z', '--', L], text=True).split(chr(0)):
+        if path.endswith('.json') and os.path.isfile(path):
+            try:
+                files.update(json.load(open(path))['files'])
+            except (ValueError, KeyError, TypeError) as e:
+                raise SystemExit('The ledger file %s cannot be read, fix or delete it: %r' % (path, e))
+    return files
+hashes = {}
+for row in subprocess.check_output(['git', 'ls-tree', '-r', '-z', open(S + 'base').read().strip()], text=True).split(chr(0)):
+    if row:
+        hashes[row.split(chr(9), 1)[1]] = row.split()[2]
+exts = ('.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.css', '.py', '.go', '.rs', '.rb', '.java', '.kt', '.cs', '.php', '.c', '.h', '.cc', '.cpp', '.swift', '.sh', '.sql')
+skip = re.compile('(^|/)(node_modules|vendor|dist|build|generated|__tests__|tests?|e2e|[.]fabro)/|[.](test|spec|min|d)[.]|(^|/)test_|_test[.]')
+files = []
+for f in subprocess.check_output(['git', 'ls-files', '-z'], text=True).split(chr(0)):
+    if f.endswith(exts) and not skip.search(f) and os.path.isfile(f):
+        with open(f, errors='replace') as h:
+            files.append((sum(1 for _ in h), f))
+scope = [os.path.normpath(p.strip()) for p in '{{ inputs.scope }}'.strip(chr(34)).split(',') if p.strip()]
+scope = [p for p in scope if p != '.']
+files = [x for x in files if not scope or any(x[1] == p or x[1].startswith(p + '/') for p in scope)]
+if not files:
+    raise SystemExit('No source files found' + (' in ' + ', '.join(scope) if scope else ''))
+# An entry lapses as soon as its file changes
+skip_known = '{{ inputs.skip_known }}'.strip(chr(34)).lower() == 'true'
+past = {f: e for f, e in ledger().items() if e['hash'] == hashes.get(f)} if skip_known else {}
+passes = int({{ inputs.passes }})
+done = [f for _, f in files if passes and past.get(f, {}).get('reviews', 0) >= passes]
+# Claims that never got a fair hearing go straight to a prover, twice at most
+carried = [dict(c, file=f) for _, f in files for c in past.get(f, {}).get('claims', []) if c['verdict'] == 'waiting' and c['tries'] < 2]
+json.dump(carried, open(S + 'carried.json', 'w'))
+files = [x for x in files if x[1] not in done]
+total = sum(n for n, _ in files)
+want = math.ceil(total / max(1, int({{ inputs.slice_lines }})))
+count = min(len(files), max(4, min(20, want)))
+bins = [[0, []] for _ in range(count)]
+for n, f in sorted(files, key=lambda x: (-x[0], x[1])):
+    b = min(bins, key=lambda b: b[0])
+    b[0] += n
+    b[1].append(dict(file=f, lines=n))
+known = json.load(open(S + 'known.json'))
+def reported(files):
+    # An issue that names no file could be about any slice
+    names = set(f['file'] for f in files)
+    return [dict(number=k['number'], title=k['title'], text=k['text']) for k in known if not k['files'] or names & set(k['files'])]
+def settled(files):
+    return [dict(file=f['file'], function=c['function'], claim=c['promise'] + ' -> ' + c['actual'], verdict=c['verdict'], reason=c['reason']) for f in files for c in past.get(f['file'], {}).get('claims', [])]
+slices = [dict(name='slice-%02d' % i, dir='/tmp/hunt/read-%02d' % i, files=b[1], reported=reported(b[1]), settled=settled(b[1])) for i, b in enumerate(bins, 1)]
+json.dump(slices, open(S + 'slices.json', 'w'))
+# Reader k of slice i has index k * count + i
+lenses = ['promises', 'users'][:max(1, min(2, int({{ inputs.readers }})))]
+items = [dict(s, dir=s['dir'] + ('-users' if lens == 'users' else ''), lens=lens) for lens in lenses for s in slices]
+json.dump(dict(lenses=lenses, agents=count * (len(lenses) + 1), scope=scope, skipped=done), open(S + 'plan.json', 'w'))
+print('Plan: %d files, %d lines, %d slices. At most 150 agents: %d readers, %d second reviewers, then provers.' % (len(files), total, count, len(items), count))
+print('Scope: %s. %d files skipped, read %d times since their last change. %d claims carried over from earlier runs.' % (', '.join(scope) or 'everything', len(done), passes, len(carried)))
+for s in slices:
+    print(s['name'], sum(f['lines'] for f in s['files']), 'lines:', ', '.join(f['file'] for f in s['files']))
+print(json.dumps(dict(context_updates=dict(read_items=items))))
+"]
+
+    read_all [label="Read the code", shape=component, for_each="context.read_items", max_parallel=8]
+    read     [label="Reader", prompt="@prompts/read.md", output_schema="@schemas/suspicions.schema.json",
+              fidelity="truncate", max_tokens=32000, timeout="90m", max_retries=1, on_failure="succeed"]
+    read_done [label="All read", shape=tripleoctagon]
+
+    merge [label="Hand over claims", language="python", output_schema="routing", stdin_source="context.parallel.results", on_failure="exit", script="
+import json, sys
+S = '/tmp/hunt/state/'
+def salvage(folder):
+    # What an agent saved before it failed or ran out of time
+    kept = []
+    try:
+        lines = open(folder + '/suspicions.jsonl', errors='replace').read().splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        try:
+            x = json.loads(line)
+            y = {k: str(x[k]) for k in ('file', 'function', 'promise', 'input', 'actual')}
+            y.update(line=int(x['line']), confidence=int(x['confidence']), experiment=str(x.get('experiment', '')))
+            kept.append(y)
+        except (ValueError, KeyError, TypeError):
+            pass
+    return dict(files_read=[], suspicions=kept, partial=True) if kept else None
+slices = json.load(open(S + 'slices.json'))
+results = {r['index']: r for r in json.load(sys.stdin)}
+lenses = json.load(open(S + 'plan.json'))['lenses']
+reads, items = [], []
+for i, s in enumerate(slices):
+    outs, ok = [], True
+    for k, lens in enumerate(lenses):
+        x = results.get(k * len(slices) + i, {}).get('context_updates', {}).get('output.read')
+        if not isinstance(x, dict):
+            ok, x = False, salvage(s['dir'] + ('-users' if lens == 'users' else ''))
+        if x:
+            outs.append((lens, x))
+    out = dict(files_read=[f for _, x in outs for f in x['files_read']], suspicions=[dict(y, lens=lens) for lens, x in outs for y in x['suspicions']], partial=not ok) if outs else None
+    reads.append(out)
+    known = [dict(file=x['file'], function=x['function'], line=x['line'], claim=x['promise'] + ' -> ' + x['actual']) for x in (out or {}).get('suspicions', [])]
+    items.append(dict(name=s['name'], dir=s['dir'].replace('read-', 'second-'), files=s['files'], reported=s['reported'], settled=s['settled'], reader_failed=not ok, known=known))
+json.dump(reads, open(S + 'reads.json', 'w'))
+print('%d of %d slices fully read, %d partly, %d suspicions' % (sum(not i['reader_failed'] for i in items), len(reads), sum(bool(r and r.get('partial')) for r in reads), sum(len(i['known']) for i in items)))
+print(json.dumps(dict(context_updates=dict(second_items=items))))
+"]
+
+    // The prompt asks reviewers to hand in after 30 minutes. The limit leaves
+    // time to finish a long thought.
+    second_all  [label="Second look at every slice", shape=component, for_each="context.second_items", max_parallel=8]
+    second_look [label="Second reviewer", prompt="@prompts/second-look.md", output_schema="@schemas/suspicions.schema.json",
+                 fidelity="truncate", max_tokens=32000, timeout="45m", max_retries=1, on_failure="succeed"]
+    second_done [label="All reviewed", shape=tripleoctagon]
+
+    // Provers get the claim, never the experiment or the confidence behind it.
+    pick [label="Pick the candidates", language="python", output_schema="routing", stdin_source="context.parallel.results", on_failure="exit", script="
+import json, sys
+S = '/tmp/hunt/state/'
+def salvage(folder):
+    # What an agent saved before it failed or ran out of time
+    kept = []
+    try:
+        lines = open(folder + '/suspicions.jsonl', errors='replace').read().splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        try:
+            x = json.loads(line)
+            y = {k: str(x[k]) for k in ('file', 'function', 'promise', 'input', 'actual')}
+            y.update(line=int(x['line']), confidence=int(x['confidence']), experiment=str(x.get('experiment', '')))
+            kept.append(y)
+        except (ValueError, KeyError, TypeError):
+            pass
+    return dict(files_read=[], suspicions=kept, partial=True) if kept else None
+slices = json.load(open(S + 'slices.json'))
+reads = json.load(open(S + 'reads.json'))
+results = {r['index']: r for r in json.load(sys.stdin)}
+coverage, found = [], []
+def status(out):
+    return 'failed' if out is None else 'partial' if out.get('partial') else 'finished'
+for i, s in enumerate(slices):
+    second = results.get(i, {}).get('context_updates', {}).get('output.second_look')
+    second = second if isinstance(second, dict) else salvage(s['dir'].replace('read-', 'second-'))
+    coverage.append(dict(slice=s['name'], files=s['files'], reader=status(reads[i]), second_reviewer=status(second), reader_read=reads[i] and reads[i]['files_read'], second_read=second and second['files_read']))
+    for who, out in (('reader', reads[i]), ('second reviewer', second)):
+        for x in (out or {}).get('suspicions', []):
+            lens = x.pop('lens', None)
+            found.append(dict(x, slice=s['name'], found_by='%s (%s)' % (who, lens) if lens else who))
+if coverage and all(c['reader'] == 'failed' and c['second_reviewer'] == 'failed' for c in coverage):
+    raise SystemExit('Every reader and every second reviewer failed: nothing was read')
+found.sort(key=lambda x: -x['confidence'])
+found = [dict(x, confidence=5, experiment='', slice=None, found_by='an earlier run') for x in json.load(open(S + 'carried.json'))] + found
+picked, left = [], []
+filed = {(p['file'], p['line'], p['function']): k['number'] for k in json.load(open(S + 'known.json')) for p in k['places']}
+limit = min(int({{ inputs.max_candidates }}), 150 - json.load(open(S + 'plan.json'))['agents'])
+lowest = int({{ inputs.min_confidence }})
+for x in found:
+    spot = (x['file'], x['line'], x['function'])
+    if x['confidence'] < lowest:
+        left.append(dict(x, why='rated below %d' % lowest))
+    elif spot in filed:
+        left.append(dict(x, why='already reported as #%d' % filed[spot]))
+    elif len(picked) >= limit:
+        left.append(dict(x, why='over the candidate limit'))
+    else:
+        picked.append(x)
+candidates = []
+for n, x in enumerate(picked, 1):
+    c = {k: x[k] for k in ('file', 'function', 'line', 'promise', 'input', 'actual')}
+    candidates.append(dict(name='C%02d' % n, dir='/tmp/hunt/prove-%02d' % n, **c))
+json.dump(dict(coverage=coverage, candidates=candidates, picked=picked, not_checked=left), open(S + 'picked.json', 'w'))
+print('%d suspicions, %d candidates' % (len(found), len(candidates)))
+for c in candidates:
+    print(c['name'], '%s:%d' % (c['file'], c['line']), c['function'])
+print(json.dumps(dict(context_updates=dict(candidates=candidates))))
+"]
+
+    prove_all  [label="Prove each candidate", shape=component, for_each="context.candidates", max_parallel=8]
+    prove      [label="Prover", prompt="@prompts/prove.md", output_schema="@schemas/verdict.schema.json",
+                fidelity="truncate", max_tokens=32000, timeout="60m", max_retries=1, on_failure="succeed"]
+    prove_done [label="All judged", shape=tripleoctagon]
+
+    // Only rejections go to a second prover, within the 150-agent limit.
+    triage [label="Find rejections", language="python", output_schema="routing", stdin_source="context.parallel.results", on_failure="exit", script="
+import json, sys
+S = '/tmp/hunt/state/'
+p = json.load(open(S + 'picked.json'))
+results = {r['index']: r for r in json.load(sys.stdin)}
+verdicts, retry = {}, []
+room = 150 - json.load(open(S + 'plan.json'))['agents'] - len(p['candidates'])
+for i, c in enumerate(p['candidates']):
+    v = results.get(i, {}).get('context_updates', {}).get('output.prove')
+    v = v if isinstance(v, dict) else None
+    verdicts[c['name']] = dict(verdict=v, dir=c['dir'], prover='first')
+    if v and v['verdict'] == 'rejected' and len(retry) < room:
+        retry.append(dict(c, dir=c['dir'].replace('prove-', 'reprove-'), first_rejection=v['reason']))
+json.dump(verdicts, open(S + 'verdicts.json', 'w'))
+json.dump([r['name'] for r in retry], open(S + 'retry.json', 'w'))
+print('%d judged, %d rejected claims go to a second prover' % (sum(v['verdict'] is not None for v in verdicts.values()), len(retry)))
+print(json.dumps(dict(context_updates=dict(retry_items=retry))))
+"]
+
+    re_prove_all  [label="Second opinion on rejections", shape=component, for_each="context.retry_items", max_parallel=8]
+    re_prove      [label="Second prover", prompt="@prompts/re-prove.md", output_schema="@schemas/verdict.schema.json",
+                   fidelity="truncate", max_tokens=32000, timeout="60m", max_retries=1, on_failure="succeed"]
+    re_prove_done [label="All final", shape=tripleoctagon]
+
+    // Runs every failing test again on a clean copy. No agent's word is enough.
+    collect [label="Re-run the proofs", language="python", output_schema="routing", stdin_source="context.parallel.results", timeout="60m", on_failure="exit", script="
+import json, os, shutil, subprocess, sys
+S = '/tmp/hunt/state/'
+p = json.load(open(S + 'picked.json'))
+verdicts = json.load(open(S + 'verdicts.json'))
+retry = json.load(open(S + 'retry.json'))
+results = {r['index']: r for r in json.load(sys.stdin)}
+for i, name in enumerate(retry):
+    v = results.get(i, {}).get('context_updates', {}).get('output.re_prove')
+    if isinstance(v, dict):
+        verdicts[name] = dict(verdict=v, dir=verdicts[name]['dir'].replace('prove-', 'reprove-'), prover='second')
+shutil.rmtree('bug-report', ignore_errors=True)
+os.makedirs('bug-report/tests')
+def rerun(name, folder):
+    test = folder + '/src/hunt.test.tsx'
+    if not os.path.isfile(test):
+        return 'no test file', None
+    clean = '/tmp/hunt/verify-' + name
+    subprocess.run(['/tmp/hunt/bin/copy-code', clean], check=True, capture_output=True)
+    shutil.copy(test, clean + '/src/hunt.test.tsx')
+    kept = 'tests/' + name + '.test.tsx'
+    shutil.copy(test, 'bug-report/' + kept)
+    r = subprocess.run(['timeout', '-k', '5', '60', '/tmp/hunt/node_modules/.bin/tsx', 'hunt.test.tsx'], cwd=clean + '/src', capture_output=True, text=True, errors='replace', stdin=subprocess.DEVNULL)
+    shown = 'BUG REPRODUCED' in r.stdout + r.stderr
+    return ('reproduced' if r.returncode == 1 and shown else 'not reproduced, exit code %d' % r.returncode), kept
+plan = json.load(open(S + 'plan.json'))
+out = dict(commit=open(S + 'base').read().strip(), scope=plan['scope'], skipped=plan['skipped'], coverage=p['coverage'], confirmed=[], rejected=[], unproven=[], not_checked=p['not_checked'])
+for c, x in zip(p['candidates'], p['picked']):
+    j = verdicts[c['name']]
+    v = j['verdict']
+    e = dict(candidate=c['name'], file=c['file'], function=c['function'], line=c['line'], claim=c['promise'] + ' -> ' + c['actual'], found_by=x['found_by'], prover=j['prover'])
+    if v is None:
+        out['unproven'].append(dict(e, why='the prover failed'))
+        continue
+    e.update(v)
+    if v['verdict'] == 'rejected':
+        out['rejected'].append(e)
+    elif v['verdict'] == 'confirmed_by_reading':
+        out['confirmed'].append(dict(e, test=None))
+    else:
+        e['rerun'], e['test'] = rerun(c['name'], j['dir'])
+        out['confirmed' if e['rerun'] == 'reproduced' else 'unproven'].append(e)
+rank = dict(high=0, medium=1, low=2)
+out['confirmed'].sort(key=lambda e: (rank[e['severity']], e['verdict'] != 'demonstrated'))
+json.dump(out, open(S + 'findings.json', 'w'), indent=1, ensure_ascii=False)
+shutil.copy(S + 'findings.json', 'bug-report/findings.json')
+print('%d confirmed, %d rejected, %d unproven, %d not checked' % tuple(len(out[k]) for k in ('confirmed', 'rejected', 'unproven', 'not_checked')))
+for e in out['confirmed']:
+    print(e['severity'], e['candidate'], '%s:%d' % (e['file'], e['line']), e['title'], '[' + e['verdict'] + ']')
+bugs = [dict(candidate=e['candidate'], title=e['title'][:300], file=e['file'], function=e['function'], line=e['line'], input=e['input'][:400], actual=e['actual'][:500]) for e in out['confirmed'] if e.get('rerun') == 'reproduced']
+issues = [dict(number=k['number'], title=k['title'], text=k['text'][:300]) for k in json.load(open(S + 'known.json'))]
+print(json.dumps(dict(context_updates=dict(group_items=[dict(bugs=bugs, issues=issues)] if bugs else []))))
+"]
+
+    // Several candidates can be one bug. A single branch, so that a failure
+    // reaches the next script instead of ending the run.
+    group_all  [label="Group the bugs", shape=component, for_each="context.group_items"]
+    group      [label="Grouper", prompt="@prompts/group.md", output_schema="@schemas/groups.schema.json",
+                fidelity="truncate", max_tokens=32000, timeout="30m", max_retries=2, on_failure="succeed"]
+    group_done [label="Grouped", shape=tripleoctagon]
+
+    split [label="Hand out the groups", language="python", output_schema="routing", stdin_source="context.parallel.results", on_failure="exit", script="
+import json, sys
+S = '/tmp/hunt/state/'
+proven = {e['candidate']: e for e in json.load(open(S + 'findings.json'))['confirmed'] if e.get('rerun') == 'reproduced'}
+results = json.load(sys.stdin) if proven else []
+answer = results[0].get('context_updates', {}).get('output.group') if results else None
+groups = answer.get('groups') if isinstance(answer, dict) else None
+if proven and not (isinstance(groups, list) and groups):
+    # Without groups one bug could become many issues, so none are created
+    print('Grouping failed: no issues will be created')
+    plan = None
+else:
+    plan, used = [], set()
+    for g in groups or []:
+        if not isinstance(g, dict) or not isinstance(g.get('candidates'), list):
+            continue
+        names = [n for n in dict.fromkeys(x for x in g['candidates'] if isinstance(x, str)) if n in proven and n not in used]
+        used.update(names)
+        if names:
+            plan.append(dict(candidates=names, title=g.get('title'), reported_as=g.get('reported_as')))
+    left = [n for n in proven if n not in used]
+    plan += [dict(candidates=[n], title=None, reported_as=None) for n in left]
+    print('%d proven claims are %d bugs; %d were in no group' % (len(proven), len(plan), len(left)))
+json.dump(plan, open(S + 'groups.json', 'w'))
+keep = ('candidate', 'title', 'file', 'function', 'line', 'input', 'expected', 'actual')
+items = [dict(title=g['title'] or proven[g['candidates'][0]]['title'], candidates=[{k: proven[n][k] for k in keep} for n in g['candidates']]) for g in plan or []]
+print(json.dumps(dict(context_updates=dict(judge_items=items))))
+"]
+
+    // A proven bug can still not be worth an issue. One agent per bug.
+    judge_all  [label="Judge each bug", shape=component, for_each="context.judge_items", max_parallel=8]
+    judge      [label="Judge", prompt="@prompts/judge.md", output_schema="@schemas/impact.schema.json",
+                fidelity="truncate", max_tokens=32000, timeout="30m", max_retries=2, on_failure="succeed"]
+    judge_done [label="All weighed", shape=tripleoctagon]
+
+    // Files only bugs whose failing test was reproduced by the script above.
+    file_issues [label="Create GitHub issues", language="python", stdin_source="context.parallel.results", timeout="15m", on_failure="exit", script="
+import hashlib, json, os, re, shutil, sys, time, urllib.error, urllib.request
+S = '/tmp/hunt/state/'
+API = os.environ.get('GITHUB_API_URL', 'https://api.github.com')
+TOKEN = os.environ.get('ISSUES_TOKEN', '').strip()
+def call(path, body=None):
+    head = {'Accept': 'application/vnd.github+json', 'User-Agent': 'bug-hunter', 'X-GitHub-Api-Version': '2022-11-28'}
+    if TOKEN:
+        head['Authorization'] = 'Bearer ' + TOKEN
+    req = urllib.request.Request(API + path, data=body and json.dumps(body).encode(), headers=head)
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
+MARK = re.compile('<!-- bug-hunter (.*?) -->', re.S)
+def reported(slug):
+    # Open bugs, and bugs closed as not planned. A bug closed as fixed may be found again.
+    # The repo may be public, so only text from people who can write to it is used.
+    page, kept = 1, []
+    while True:
+        batch = call('/repos/%s/issues?state=all&labels=bug&per_page=100&page=%d' % (slug, page))
+        for i in batch:
+            if 'pull_request' in i or i['author_association'] not in ('OWNER', 'MEMBER', 'COLLABORATOR'):
+                continue
+            if i['state'] == 'open' or i.get('state_reason') == 'not_planned':
+                kept.append(i)
+        if len(batch) < 100:
+            return kept
+        page += 1
+out = json.load(open(S + 'findings.json'))
+known = {k['number'] for k in json.load(open(S + 'known.json'))}
+slug = json.load(open(S + 'slug.json'))
+proven = {e['candidate']: e for e in out['confirmed'] if e.get('rerun') == 'reproduced'}
+plan = json.load(open(S + 'groups.json'))
+results = {r['index']: r for r in json.load(sys.stdin)} if plan else {}
+TRIGGER = dict(common=2, plausible=1, contrived=0)
+HARM = dict(serious=2, visible=1, negligible=0)
+lowest = int({{ inputs.min_impact }})
+todo, errors = [], []
+for i, g in enumerate(plan or []):
+    v = results.get(i, {}).get('context_updates', {}).get('output.judge')
+    held = 'not created: the judge failed'
+    if isinstance(v, dict):
+        held, why = None, ' '.join(v['why'].split())[:500]
+        harm = HARM[v['harm']]
+        # 0 to 4, and nothing that nobody notices
+        impact = TRIGGER[v['trigger']] + harm if harm else 0
+        for n in g['candidates']:
+            proven[n].update(impact=impact, trigger=v['trigger'], harm=v['harm'], impact_reason=why)
+        if v['hold'] != 'none':
+            held = 'held back as %s: %s' % (v['hold'], why)
+        elif impact < lowest:
+            held = 'held back as minor (%s trigger, %s harm): %s' % (v['trigger'], v['harm'], why)
+    else:
+        errors.append('+'.join(g['candidates']) + ' ' + held)
+    todo.append((g['candidates'], g['title'], g['reported_as'], held))
+if plan is None:
+    errors.append('The bugs could not be grouped, so none were filed')
+    for e in proven.values():
+        e['issue'] = 'not created: the bugs could not be grouped'
+rank = dict(high=0, medium=1, low=2)
+todo.sort(key=lambda t: (-max(proven[n].get('impact', 2) for n in t[0]), min(rank[proven[n]['severity']] for n in t[0])))
+def text(x):
+    # A zero-width space keeps @names from notifying strangers
+    return str(x)[:5000].replace('@', '@' + chr(8203))
+def block(kind, x, part, name):
+    # The comment above a block tells a bug-fixing workflow what it is. A block is
+    # never cut: half a test is worse than none.
+    x = str(x).strip(chr(10))
+    fence = '~' * 8
+    while fence in x:
+        fence += '~'
+    return ['<!-- bug-hunter:%s %s -->' % (part, name), fence + kind, x, fence]
+def spot(e):
+    return '[%s:%d](https://github.com/%s/blob/%s/%s#L%d)' % (e['file'], e['line'], slug, out['commit'], urllib.request.quote(e['file']), e['line'])
+def write(names):
+    es = [proven[n] for n in names]
+    lines = []
+    for e in es:
+        if len(es) > 1:
+            lines += ['## ' + text(e['title']), '']
+        lines += ['**Where:** %s, %s' % (spot(e), text(e['function'])), '', '**Severity:** ' + e['severity'], '']
+        lines += ['**Input:** ' + text(e['input']), '', '**Expected:** ' + text(e['expected']), '', '**Actual:** ' + text(e['actual']), '']
+        if e['fix']:
+            lines += ['**Suggested fix** (%s):' % ('the test passes with it' if e['fix_verified'] else 'not tested'), ''] + block('diff', e['fix'], 'fix', e['candidate']) + ['']
+        test = open('bug-report/' + e['test'], errors='replace').read()
+        lines += ['<details><summary>Failing test</summary>', ''] + block('tsx', test, 'test', e['candidate']) + ['', '</details>', '']
+    places = [dict(file=e['file'], line=e['line'], function=e['function']) for e in es]
+    key = hashlib.sha256(json.dumps(sorted([p['file'], p['line'], p['function']] for p in places)).encode()).hexdigest()[:16]
+    bugs = [dict(id=e['candidate'], file=e['file'], line=e['line'], severity=e['severity'], has_fix=bool(e['fix']), fix_verified=bool(e['fix'] and e['fix_verified'])) for e in es]
+    mark = json.dumps(dict(version=2, key=key, commit=out['commit'], test_file='hunt.test.tsx', places=places, bugs=bugs)).replace('-', chr(92) + 'u002d').replace('>', chr(92) + 'u003e')
+    lines += ['To run a test, save it as `hunt.test.tsx` in the root of the repository and run it with `tsx`. It needs `jsdom` and `@testing-library/react`. It prints BUG REPRODUCED and exits with 1 while the bug is there, and exits with 0 once it is fixed.', '']
+    lines += ['---', 'Found by an AI bug hunt at commit %s. A script re-ran the failing test on a clean copy, and it reproduced the bug.' % out['commit'][:12], '', '<!-- bug-hunter ' + mark + ' -->']
+    return key, chr(10).join(lines)
+on = '{{ inputs.file_issues }}'.strip(chr(34)).lower() == 'true'
+now = {}
+if on and todo:
+    for i in reported(slug):
+        m = MARK.search(i['body'] or '')
+        try:
+            now[json.loads(m.group(1))['key']] = i['html_url']
+        except (AttributeError, ValueError, KeyError, TypeError):
+            pass
+def label():
+    try:
+        call('/repos/%s/labels/bug-hunter' % slug)
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        call('/repos/%s/labels' % slug, dict(name='bug-hunter', color='5319e7', description='Found and proven by the bug-hunter workflow'))
+made = 0
+limit = int({{ inputs.max_issues }})
+for names, title, same, held in todo:
+    first = proven[names[0]]
+    title = title if isinstance(title, str) and title.strip() else first['title']
+    title = ' '.join(text(title).split())[:200]
+    key, body = write(names)
+    if type(same) is int and same in known:
+        issue = 'already reported: https://github.com/%s/issues/%d' % (slug, same)
+    elif key in now:
+        issue = 'already reported: ' + now[key]
+    elif held:
+        issue = held
+    elif not on:
+        issue = 'not created: file_issues is off'
+    elif made >= limit:
+        issue = 'not created: over the limit of %d issues' % limit
+    elif (TOKEN and TOKEN in title + body) or re.search('gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30}', title + body):
+        issue = 'not created: the text contains an access token'
+        errors.append(names[0] + ' ' + issue)
+    elif len(body) > 65000:
+        issue = 'not created: the text is too long for an issue'
+        errors.append(names[0] + ' ' + issue)
+    else:
+        try:
+            if not made:
+                label()
+            issue = call('/repos/%s/issues' % slug, dict(title=title, body=body, labels=['bug', 'bug-hunter']))['html_url']
+            made += 1
+            time.sleep(1)
+        except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+            issue = 'not created: %s' % e
+            errors.append(names[0] + ' ' + issue)
+    for n in names:
+        proven[n]['issue'] = issue
+    print('+'.join(names), title, '->', issue)
+open(S + 'issue-errors', 'w').write(chr(10).join(errors))
+json.dump(out, open(S + 'findings.json', 'w'), indent=1, ensure_ascii=False)
+shutil.copy(S + 'findings.json', 'bug-report/findings.json')
+print('%d issues created, %d problems' % (made, len(errors)))
+for e in errors:
+    print(e)
+"]
+
+    report [label="Write the report", prompt="@prompts/report.md", max_tokens=32000, timeout="20m", max_retries=1]
+
+    check [label="Check report and checkout", on_failure="exit", script="
+set -euo pipefail
+test -s bug-report/bug-report.md
+changed=$(git diff --name-only $(cat /tmp/hunt/state/base) -- . ':(exclude)bug-report'; git ls-files --others --exclude-standard -- . ':(exclude)bug-report')
+if [ -n \"$changed\" ]; then echo An agent changed the checkout: $changed; exit 1; fi
+cat bug-report/bug-report.md
+if [ -s /tmp/hunt/state/issue-errors ]; then echo Problems with the issues: ; cat /tmp/hunt/state/issue-errors; exit 1; fi
+"]
+
+    // Last, when no agent is left to touch it. Fabro opens a pull request with it;
+    // checkpoint.exclude_globs in workflow.toml keeps everything else out.
+    remember [label="Update the ledger", language="python", timeout="5m", on_failure="exit", script="
+import json, os, re, subprocess
+S = '/tmp/hunt/state/'
+L = '.fabro/bug-hunter/ledger/'
+def ledger():
+    # What earlier runs learned, one file per source folder. Only what is committed counts.
+    files = {}
+    for path in subprocess.check_output(['git', 'ls-files', '-z', '--', L], text=True).split(chr(0)):
+        if path.endswith('.json') and os.path.isfile(path):
+            try:
+                files.update(json.load(open(path))['files'])
+            except (ValueError, KeyError, TypeError) as e:
+                raise SystemExit('The ledger file %s cannot be read, fix or delete it: %r' % (path, e))
+    return files
+hashes = {}
+for row in subprocess.check_output(['git', 'ls-tree', '-r', '-z', open(S + 'base').read().strip()], text=True).split(chr(0)):
+    if row:
+        hashes[row.split(chr(9), 1)[1]] = row.split()[2]
+if '{{ inputs.skip_known }}'.strip(chr(34)).lower() != 'true':
+    print('skip_known is off: the ledger is left alone')
+    raise SystemExit(0)
+def clip(x):
+    return ' '.join(str(x).split())[:500]
+out = json.load(open(S + 'findings.json'))
+p = json.load(open(S + 'picked.json'))
+old = ledger()
+files = {f: e for f, e in old.items() if f in hashes}
+def entry(f):
+    if f not in files or files[f]['hash'] != hashes[f]:
+        files[f] = dict(hash=hashes[f], reviews=0, commit=out['commit'], claims=[])
+    return files[f]
+def same(a, b):
+    return all(a[k] == b[k] for k in ('function', 'line', 'promise', 'input', 'actual'))
+def add(x, verdict, reason, tries=0):
+    if x['file'] in hashes:
+        c = {k: x[k] if k == 'line' else clip(x[k]) for k in ('function', 'line', 'promise', 'input', 'actual')}
+        entry(x['file'])['claims'].append(dict(c, verdict=verdict, reason=clip(reason), tries=tries, commit=out['commit']))
+for c in out['coverage']:
+    if c['reader'] == 'finished':
+        for f in c['files']:
+            e = entry(f['file'])
+            e['reviews'] += 1
+            e['commit'] = out['commit']
+ends = {e['candidate']: (kind, e) for kind in ('confirmed', 'rejected', 'unproven') for e in out[kind]}
+for c, x in zip(p['candidates'], p['picked']):
+    kind, e = ends[c['name']]
+    tries = x.get('tries', 0) + 1
+    if 'tries' in x:
+        # Carried over: the new outcome replaces the old one
+        mine = entry(x['file'])
+        mine['claims'] = [k for k in mine['claims'] if not (k['verdict'] == 'waiting' and same(k, x))]
+    issue = e.get('issue') or ''
+    if kind == 'rejected':
+        add(x, 'rejected', e['reason'])
+    elif kind == 'unproven':
+        add(x, 'waiting', e.get('why') or 'the test did not hold up: ' + e['rerun'], tries)
+    elif issue.startswith('held back'):
+        add(x, 'held back', issue)
+    elif issue.startswith('not created'):
+        add(x, 'waiting', 'proven, but ' + issue, tries)
+    elif not issue:
+        add(x, 'confirmed by reading', e.get('reason') or 'no test')
+for x in p['not_checked']:
+    if x['why'] == 'over the candidate limit' and 'tries' not in x:
+        add(x, 'waiting', x['why'])
+folders = {}
+for f in sorted(files):
+    folders.setdefault(L + (os.path.dirname(f) or '_root') + '.json', {})[f] = files[f]
+text = {path: json.dumps(dict(version=1, files=part), indent=1, ensure_ascii=False) + chr(10) for path, part in folders.items()}
+token = os.environ.get('ISSUES_TOKEN', '').strip()
+for path, t in text.items():
+    if (token and token in t) or re.search('gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30}', t):
+        raise SystemExit('The ledger would contain an access token, so it was not written: ' + path)
+for path in subprocess.check_output(['git', 'ls-files', '-z', '--', L], text=True).split(chr(0)):
+    if path and path not in text and os.path.exists(path):
+        os.remove(path)
+for path, t in text.items():
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, 'w').write(t)
+claims = [c['verdict'] for e in files.values() for c in e['claims']]
+print('%d files in %d ledger files: ' % (len(files), len(text)) + ', '.join('%d %s' % (claims.count(v), v) for v in sorted(set(claims))))
+"]
+
+    start -> setup -> known -> slice -> read_all
+    read_all -> read -> read_done -> merge -> second_all
+    second_all -> second_look -> second_done -> pick -> prove_all
+    prove_all -> prove -> prove_done -> triage -> re_prove_all
+    re_prove_all -> re_prove -> re_prove_done -> collect -> group_all
+    group_all -> group -> group_done -> split -> judge_all
+    judge_all -> judge -> judge_done -> file_issues -> report -> check -> remember -> exit
+}

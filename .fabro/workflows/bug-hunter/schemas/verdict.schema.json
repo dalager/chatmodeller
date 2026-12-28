@@ -1,0 +1,16 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "severity", "title", "input", "expected", "actual", "fix", "fix_verified", "reason"],
+  "properties": {
+    "verdict": { "enum": ["demonstrated", "confirmed_by_reading", "rejected"] },
+    "severity": { "enum": ["high", "medium", "low"] },
+    "title": { "type": "string", "description": "The bug in one line" },
+    "input": { "type": "string" },
+    "expected": { "type": "string" },
+    "actual": { "type": "string" },
+    "fix": { "type": "string", "description": "Smallest fix, as a short diff. Empty when rejected" },
+    "fix_verified": { "type": "boolean", "description": "True only if you ran the test on a fixed copy and it passed" },
+    "reason": { "type": "string", "description": "Why you reached this verdict; for a rejection, what you tried" }
+  }
+}
