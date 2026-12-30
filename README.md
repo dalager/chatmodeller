@@ -16,7 +16,10 @@ npm install
 npm run dev
 ```
 
-Requires an OpenAI-compatible endpoint with tool calling.
+Requires an OpenAI-compatible endpoint with tool calling. Set `OPENAI_BASE_URL`
+to its API root (for example, `http://localhost:11434/v1`). The SDK appends
+`/chat/completions`. Omit the variable to use OpenAI. An explicitly blank
+value stops the request before any messages or credentials are sent.
 
 ## Stack
 

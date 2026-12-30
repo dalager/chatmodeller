@@ -29,7 +29,14 @@ How to work:
 Element types: heading, paragraph, divider (content) and text, textarea, number, date, select, radio, checkbox, checkboxGroup, file, rating (inputs).`;
 
 export async function POST(req: Request) {
-  const baseURL = process.env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1';
+  const baseURL = process.env.OPENAI_BASE_URL?.trim() ?? 'https://api.openai.com/v1';
+  if (!baseURL) {
+    // A blank override may be paired with a key intended for a different provider.
+    return Response.json(
+      { error: 'OPENAI_BASE_URL is empty. Set the API root or remove it to use OpenAI.' },
+      { status: 500 },
+    );
+  }
   const modelId = process.env.OPENAI_MODEL;
   if (!modelId) {
     return Response.json(
